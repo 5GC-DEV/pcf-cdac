@@ -10,8 +10,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
 	"github.com/google/uuid"
-	"github.com/omec-project/openapi/v2/models"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/factory"
 	"github.com/omec-project/pcf/logger"
@@ -80,7 +80,7 @@ func InitPcfContext(context *pcfContext.PCFContext) {
 	context.TimeFormat = configuration.TimeFormat
 	context.DefaultBdtRefId = configuration.DefaultBdtRefId
 	for _, service := range context.NfService {
-		context.PcfServiceUris[service.ServiceName] = service.GetApiPrefix() + "/" + string(service.ServiceName) + "/" + (service.Versions)[0].ApiVersionInUri
+		context.PcfServiceUris[service.ServiceName] = service.GetApiPrefix() + "/" + string(service.ServiceName) + "/" + service.Versions[0].ApiVersionInUri
 		pcfSuppFeats, err := pcfContext.NewSupportedFeature(service.GetSupportedFeatures())
 		if err != nil {
 			logger.UtilLog.Errorf("NewSupportedFeature error: %+v", err)

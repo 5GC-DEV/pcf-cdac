@@ -16,37 +16,41 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
-	"github.com/omec-project/openapi/v2/nfConfigApi"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/nfConfigApi"
 	"github.com/omec-project/pcf/factory"
 	"github.com/omec-project/pcf/polling"
 	"github.com/omec-project/pcf/util"
 )
 
-var testSnssai = models.Snssai{
-	Sst: 1,
-	Sd:  openapi.PtrString("010203"),
-}
+var testSnssai = func() models.Snssai {
+	snssai := models.NewSnssai(1)
+	snssai.SetSd("010203")
+	return *snssai
+}()
 
 var (
 	testDnn  = "internet"
 	testImsi = "imsi-001010123456789"
-	testAmbr = &models.Ambr{
-		Downlink: "500 Mbps",
-		Uplink:   "250 Mbps",
-	}
+	testAmbr = models.NewAmbr("500 Mbps", "250 Mbps")
 )
 
-var testQos = &models.SubscribedDefaultQos{
-	Var5qi:        6,
-	PriorityLevel: openapi.PtrInt32(8),
-	Arp: models.Arp{
-		PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(10)),
-	},
-}
+var testQos = func() *models.SubscribedDefaultQos {
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(10)
+	qos := models.NewSubscribedDefaultQos(6, *arp)
+	qos.SetPriorityLevel(8)
+	return qos
+}()
 
 const applicationJson = "application/json"
+
+const (
+	testPccRuleId1          = "rule1"
+	testQosId1              = "qos1"
+	testTcId1               = "tc1"
+	testSessRuleIdInternet1 = "internet-1"
+)
 
 func TestBuildSmPolicyDecision_FoundInLocalPolicy(t *testing.T) {
 	originalGetSlicePccPolicy := getSlicePccPolicy
@@ -59,19 +63,13 @@ func TestBuildSmPolicyDecision_FoundInLocalPolicy(t *testing.T) {
 	getSlicePccPolicy = func(snssai models.Snssai) *polling.PccPolicy {
 		return &polling.PccPolicy{
 			PccRules: map[string]*models.PccRule{
-				"rule1": {
-					PccRuleId: "rule1",
-				},
+				testPccRuleId1: models.NewPccRule(testPccRuleId1),
 			},
 			QosDecs: map[string]*models.QosData{
-				"qos1": {
-					QosId: "qos1",
-				},
+				testQosId1: models.NewQosData(testQosId1),
 			},
 			TraffContDecs: map[string]*models.TrafficControlData{
-				"tc1": {
-					TcId: "tc1",
-				},
+				testTcId1: models.NewTrafficControlData(testTcId1),
 			},
 		}
 	}
@@ -118,45 +116,34 @@ func TestBuildSmPolicyDecision_FoundInLocalPolicy(t *testing.T) {
 		t.Error("expected decision to be not nil, but got nil")
 	}
 
-	qosDecs := map[string]models.QosData{
-		"qos1": {
-			QosId: "qos1",
-		},
+	qosDecs := map[string]*models.QosData{
+		testQosId1: models.NewQosData(testQosId1),
 	}
-	traffContDecs := map[string]models.TrafficControlData{
-		"tc1": {
-			TcId: "tc1",
-		},
+	traffContDecs := map[string]*models.TrafficControlData{
+		testTcId1: models.NewTrafficControlData(testTcId1),
 	}
-	sessRules := map[string]models.SessionRule{
-		"internet-1": {
-			SessRuleId: "internet-1",
-			AuthSessAmbr: &models.Ambr{
-				Uplink:   "55 Mbps",
-				Downlink: "515 Mbps",
-			},
-			AuthDefQos: &models.AuthorizedDefaultQos{
-				Var5qi: openapi.PtrInt32(7),
-				Arp: &models.Arp{
-					PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(9)),
-					PreemptCap:    models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
-					PreemptVuln:   models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
-				},
-			},
-		},
-	}
+	authSessAmbr := models.NewAmbr("55 Mbps", "515 Mbps")
+	authDefQos := models.NewAuthorizedDefaultQos()
+	authDefQos.SetVar5qi(7)
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(9)
+	arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
+	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	authDefQos.SetArp(*arp)
+	sessRule := models.NewSessionRule(testSessRuleIdInternet1)
+	sessRule.SetAuthSessAmbr(*authSessAmbr)
+	sessRule.SetAuthDefQos(*authDefQos)
 
-	expectedDecision := &models.SmPolicyDecision{
-		PccRules: map[string]models.PccRule{
-			"rule1": {
-				PccRuleId: "rule1",
-			},
-		},
-		QosDecs:       &qosDecs,
-		TraffContDecs: &traffContDecs,
-		SessRules:     &sessRules,
-		OfflineChOnly: openapi.PtrBool(false),
-	}
+	expectedDecision := models.NewSmPolicyDecision()
+	expectedDecision.SetPccRules(map[string]*models.PccRule{
+		testPccRuleId1: models.NewPccRule(testPccRuleId1),
+	})
+	expectedDecision.SetQosDecs(qosDecs)
+	expectedDecision.SetTraffContDecs(traffContDecs)
+	expectedDecision.SetSessRules(map[string]*models.SessionRule{
+		testSessRuleIdInternet1: sessRule,
+	})
+	expectedDecision.SetOfflineChOnly(false)
 
 	if !util.CompareViaJSON(decision, expectedDecision) {
 		t.Errorf("SmPolicyDecision mismatch")
@@ -256,6 +243,17 @@ func TestBuildSmPolicyDecision_SessionRulesEmpty(t *testing.T) {
 	}
 }
 
+// newFallbackAuthorizedQos builds the AuthorizedDefaultQos expected when buildDefaultSessionRule
+// falls back to a given/default 5QI and ARP priority level.
+func newFallbackAuthorizedQos(var5qi, priorityLevel int32) *models.AuthorizedDefaultQos {
+	q := models.NewAuthorizedDefaultQos()
+	q.SetVar5qi(var5qi)
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(priorityLevel)
+	q.SetArp(*arp)
+	return q
+}
+
 func TestBuildSmPolicyDecision_FallbackToDefault(t *testing.T) {
 	originalGetSlicePccPolicy := getSlicePccPolicy
 	originalPcfConfig := factory.PcfConfig
@@ -272,81 +270,45 @@ func TestBuildSmPolicyDecision_FallbackToDefault(t *testing.T) {
 		expectedAmbr *models.Ambr
 	}{
 		{
-			name:      "fallback with given QoS and ambr",
-			inputAmbr: testAmbr,
-			inputQos:  testQos,
-			expectedQos: &models.AuthorizedDefaultQos{
-				Var5qi: openapi.PtrInt32(6),
-				Arp: &models.Arp{
-					PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(10)),
-				},
-				AverWindow: *openapi.NewNullableInt32(openapi.PtrInt32(2000)),
-			},
-			expectedAmbr: &models.Ambr{
-				Downlink: "500 Mbps",
-				Uplink:   "250 Mbps",
-			},
+			name:         "fallback with given QoS and ambr",
+			inputAmbr:    testAmbr,
+			inputQos:     testQos,
+			expectedQos:  newFallbackAuthorizedQos(6, 10),
+			expectedAmbr: models.NewAmbr("500 Mbps", "250 Mbps"),
 		},
 		{
-			name:      "fallback without QoS nor ambr",
-			inputAmbr: nil,
-			inputQos:  nil,
-			expectedQos: &models.AuthorizedDefaultQos{
-				Var5qi: openapi.PtrInt32(5),
-				Arp: &models.Arp{
-					PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(1)),
-				},
-				AverWindow: *openapi.NewNullableInt32(openapi.PtrInt32(2000)),
-			},
-			expectedAmbr: &models.Ambr{
-				Downlink: "1 Mbps",
-				Uplink:   "1 Mbps",
-			},
+			name:         "fallback without QoS nor ambr",
+			inputAmbr:    nil,
+			inputQos:     nil,
+			expectedQos:  newFallbackAuthorizedQos(5, 1),
+			expectedAmbr: models.NewAmbr(defaultFallbackAmbrRate, defaultFallbackAmbrRate),
 		},
 		{
-			name:      "fallback with QoS but no ambr",
-			inputAmbr: nil,
-			inputQos:  testQos,
-			expectedQos: &models.AuthorizedDefaultQos{
-				Var5qi: openapi.PtrInt32(5),
-				Arp: &models.Arp{
-					PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(1)),
-				},
-				AverWindow: *openapi.NewNullableInt32(openapi.PtrInt32(2000)),
-			},
-			expectedAmbr: &models.Ambr{
-				Downlink: "1 Mbps",
-				Uplink:   "1 Mbps",
-			},
+			name:         "fallback with QoS but no ambr",
+			inputAmbr:    nil,
+			inputQos:     testQos,
+			expectedQos:  newFallbackAuthorizedQos(5, 1),
+			expectedAmbr: models.NewAmbr(defaultFallbackAmbrRate, defaultFallbackAmbrRate),
 		},
 		{
-			name:      "fallback without QoS but with ambr",
-			inputAmbr: testAmbr,
-			inputQos:  nil,
-			expectedQos: &models.AuthorizedDefaultQos{
-				Var5qi: openapi.PtrInt32(5),
-				Arp: &models.Arp{
-					PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(1)),
-				},
-				AverWindow: *openapi.NewNullableInt32(openapi.PtrInt32(2000)),
-			},
-			expectedAmbr: &models.Ambr{
-				Downlink: "1 Mbps",
-				Uplink:   "1 Mbps",
-			},
+			name:         "fallback without QoS but with ambr",
+			inputAmbr:    testAmbr,
+			inputQos:     nil,
+			expectedQos:  newFallbackAuthorizedQos(5, 1),
+			expectedAmbr: models.NewAmbr(defaultFallbackAmbrRate, defaultFallbackAmbrRate),
 		},
 	}
 
 	getSlicePccPolicy = func(snssai models.Snssai) *polling.PccPolicy {
 		return &polling.PccPolicy{
 			PccRules: map[string]*models.PccRule{
-				"rule1": {PccRuleId: "rule1"},
+				testPccRuleId1: models.NewPccRule(testPccRuleId1),
 			},
 			QosDecs: map[string]*models.QosData{
-				"qos1": {QosId: "qos1"},
+				testQosId1: models.NewQosData(testQosId1),
 			},
 			TraffContDecs: map[string]*models.TrafficControlData{
-				"tc1": {TcId: "tc1"},
+				testTcId1: models.NewTrafficControlData(testTcId1),
 			},
 		}
 	}
@@ -379,35 +341,27 @@ func TestBuildSmPolicyDecision_FallbackToDefault(t *testing.T) {
 				t.Error("expected decision to be not nil, but got nil")
 			}
 
-			qosDecs := map[string]models.QosData{
-				"qos1": {
-					QosId: "qos1",
-				},
+			qosDecs := map[string]*models.QosData{
+				testQosId1: models.NewQosData(testQosId1),
 			}
-			traffContDecs := map[string]models.TrafficControlData{
-				"tc1": {
-					TcId: "tc1",
-				},
+			traffContDecs := map[string]*models.TrafficControlData{
+				testTcId1: models.NewTrafficControlData(testTcId1),
 			}
-			sessRules := map[string]models.SessionRule{
-				"internet-1": {
-					SessRuleId:   "internet-1",
-					AuthDefQos:   tc.expectedQos,
-					AuthSessAmbr: tc.expectedAmbr,
-				},
+			sessRule := models.NewSessionRule(testSessRuleIdInternet1)
+			sessRule.SetAuthDefQos(*tc.expectedQos)
+			sessRule.SetAuthSessAmbr(*tc.expectedAmbr)
+			sessRules := map[string]*models.SessionRule{
+				testSessRuleIdInternet1: sessRule,
 			}
 
-			expectedDecision := &models.SmPolicyDecision{
-				PccRules: map[string]models.PccRule{
-					"rule1": {
-						PccRuleId: "rule1",
-					},
-				},
-				QosDecs:       &qosDecs,
-				TraffContDecs: &traffContDecs,
-				SessRules:     &sessRules,
-				OfflineChOnly: openapi.PtrBool(false),
-			}
+			expectedDecision := models.NewSmPolicyDecision()
+			expectedDecision.SetPccRules(map[string]*models.PccRule{
+				testPccRuleId1: models.NewPccRule(testPccRuleId1),
+			})
+			expectedDecision.SetQosDecs(qosDecs)
+			expectedDecision.SetTraffContDecs(traffContDecs)
+			expectedDecision.SetSessRules(sessRules)
+			expectedDecision.SetOfflineChOnly(false)
 
 			if !util.CompareViaJSON(decision, expectedDecision) {
 				t.Errorf("SmPolicyDecision mismatch")
@@ -435,25 +389,23 @@ func TestBuildSmPolicyDecision_FallbackToDefault(t *testing.T) {
 // QoS max-bitrates (NullableString) and ARP priority (NullableInt32) must survive the
 // JSON deep copy used in initSmPolicyDecisionFromPccPolicy.
 func TestInitSmPolicyDecisionPreservesNullableFields(t *testing.T) {
-	qos := &models.QosData{
-		QosId:   "qos1",
-		MaxbrUl: *openapi.NewNullableString(openapi.PtrString("100 Mbps")),
-		MaxbrDl: *openapi.NewNullableString(openapi.PtrString("200 Mbps")),
-		Arp: &models.Arp{
-			PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(5)),
-			PreemptCap:    models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
-			PreemptVuln:   models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE,
-		},
-	}
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(5)
+	arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
+	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+	qos := models.NewQosData(testQosId1)
+	qos.SetMaxbrUl("100 Mbps")
+	qos.SetMaxbrDl("200 Mbps")
+	qos.SetArp(*arp)
 	pccPolicy := &polling.PccPolicy{
 		PccRules:      map[string]*models.PccRule{},
-		QosDecs:       map[string]*models.QosData{"qos1": qos},
+		QosDecs:       map[string]*models.QosData{testQosId1: qos},
 		TraffContDecs: map[string]*models.TrafficControlData{},
 	}
 
 	decision := initSmPolicyDecisionFromPccPolicy(pccPolicy)
 
-	got, ok := decision.GetQosDecs()["qos1"]
+	got, ok := decision.GetQosDecs()[testQosId1]
 	if !ok {
 		t.Fatal("qos1 missing from decision QosDecs")
 	}
@@ -468,5 +420,43 @@ func TestInitSmPolicyDecisionPreservesNullableFields(t *testing.T) {
 	}
 	if v := got.Arp.PriorityLevel.Get(); v == nil || *v != 5 {
 		t.Errorf("Arp.PriorityLevel lost in copy: got %v, want 5", v)
+	}
+}
+
+func TestSessionRulesToUpdate(t *testing.T) {
+	legacy := models.NewSessionRule("SessRuleId-1")
+	other := models.NewSessionRule(testSessRuleIdInternet1)
+	another := models.NewSessionRule("SessRuleId-other")
+
+	tests := []struct {
+		name  string
+		rules map[string]*models.SessionRule
+		want  []*models.SessionRule
+	}{
+		{"legacy key preferred", map[string]*models.SessionRule{"SessRuleId-1": legacy, testSessRuleIdInternet1: other}, []*models.SessionRule{legacy}},
+		{"falls back to all rules", map[string]*models.SessionRule{testSessRuleIdInternet1: other, "SessRuleId-other": another}, []*models.SessionRule{other, another}},
+		{"nil legacy entry falls back", map[string]*models.SessionRule{"SessRuleId-1": nil, testSessRuleIdInternet1: other}, []*models.SessionRule{other}},
+		{"nil entries skipped", map[string]*models.SessionRule{testSessRuleIdInternet1: nil}, nil},
+		{"no rules", map[string]*models.SessionRule{}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			decision := models.NewSmPolicyDecision()
+			decision.SetSessRules(tt.rules)
+			got := sessionRulesToUpdate(decision, 1)
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %d rules, want %d", len(got), len(tt.want))
+			}
+			// map iteration order is random, so compare as a set by identity
+			gotSet := make(map[*models.SessionRule]bool, len(got))
+			for _, r := range got {
+				gotSet[r] = true
+			}
+			for _, w := range tt.want {
+				if !gotSet[w] {
+					t.Errorf("expected rule %q missing from result", w.GetSessRuleId())
+				}
+			}
+		})
 	}
 }

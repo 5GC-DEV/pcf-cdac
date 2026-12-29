@@ -9,17 +9,16 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/util"
 )
 
 func newCombinedMediaTestPolicy() *pcfContext.UeSmPolicyData {
+	policyDecision := models.NewSmPolicyDecision()
+	policyDecision.SetPccRules(make(map[string]*models.PccRule))
 	return &pcfContext.UeSmPolicyData{
-		PolicyDecision: &models.SmPolicyDecision{
-			PccRules: make(map[string]models.PccRule),
-		},
+		PolicyDecision:         policyDecision,
 		PackFiltMapToPccRuleId: make(map[string]string),
 		PackFiltIdGenarator:    1,
 		PccRuleIdGenarator:     1,
@@ -106,14 +105,15 @@ func TestSendAppSessionTerminationUsesExactCallbackURI(t *testing.T) {
 
 func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testing.T) {
 	smPolicy := newCombinedMediaTestPolicy()
-	medComp := &models.MediaComponent{FStatus: models.FLOWSTATUS_REMOVED.Ptr()}
+	medComp := models.NewMediaComponentWithDefaults()
+	medComp.SetFStatus(models.FLOWSTATUS_REMOVED)
 	medSubComps := []models.MediaSubComponent{
 		{FNum: 1, FStatus: models.FLOWSTATUS_REMOVED.Ptr()},
 		{FNum: 2, FStatus: models.FLOWSTATUS_ENABLED.Ptr()},
 	}
 	flowInfos := []models.FlowInformation{
-		{FlowDescription: openapi.PtrString("permit out ip from any to 10.0.0.1")},
-		{FlowDescription: openapi.PtrString("permit in ip from 10.0.0.1 to any")},
+		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
+		{FlowDescription: new("permit in ip from 10.0.0.1 to any")},
 	}
 
 	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 9, flowInfos)
@@ -153,21 +153,21 @@ func TestHandleCombinedMediaSubComponentsCreatesRuleAndUsesActiveStatus(t *testi
 func TestHandleCombinedMediaSubComponentsReusesExistingRuleAndAddsNewFlow(t *testing.T) {
 	smPolicy := newCombinedMediaTestPolicy()
 	existingRule := util.CreatePccRule(7, 10, []models.FlowInformation{{
-		FlowDescription: openapi.PtrString("permit out ip from any to 10.0.0.1"),
-		PackFiltId:      openapi.PtrString("77"),
+		FlowDescription: new("permit out ip from any to 10.0.0.1"),
+		PackFiltId:      new("77"),
 	}}, "")
-	smPolicy.PolicyDecision.PccRules[existingRule.GetPccRuleId()] = *existingRule
+	smPolicy.PolicyDecision.PccRules[existingRule.GetPccRuleId()] = existingRule
 	smPolicy.PackFiltMapToPccRuleId["77"] = existingRule.GetPccRuleId()
 	smPolicy.PackFiltIdGenarator = 5
 
 	flowInfos := []models.FlowInformation{
-		{FlowDescription: openapi.PtrString("permit out ip from any to 10.0.0.1")},
-		{FlowDescription: openapi.PtrString("permit in ip from 10.0.0.1 to any")},
+		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
+		{FlowDescription: new("permit in ip from 10.0.0.1 to any")},
 	}
 
 	pccRule, problemDetails := handleCombinedMediaSubComponents(
 		smPolicy,
-		&models.MediaComponent{},
+		models.NewMediaComponentWithDefaults(),
 		[]models.MediaSubComponent{{FNum: 1, FStatus: models.FLOWSTATUS_ENABLED.Ptr()}},
 		9,
 		flowInfos,
@@ -195,12 +195,12 @@ func TestHandleCombinedMediaSubComponentsReusesExistingRuleAndAddsNewFlow(t *tes
 func TestGetMaxPccRuleIdNum(t *testing.T) {
 	tests := []struct {
 		name     string
-		pccRules map[string]models.PccRule
+		pccRules map[string]*models.PccRule
 		want     int32
 	}{
 		{
 			name: "prefers highest full numeric id",
-			pccRules: map[string]models.PccRule{
+			pccRules: map[string]*models.PccRule{
 				"0":     {},
 				"12":    {},
 				"1-foo": {},
@@ -209,7 +209,7 @@ func TestGetMaxPccRuleIdNum(t *testing.T) {
 		},
 		{
 			name: "accepts legacy prefixed ids",
-			pccRules: map[string]models.PccRule{
+			pccRules: map[string]*models.PccRule{
 				"PccRuleId-0": {},
 				"PccRuleId-9": {},
 			},
@@ -217,7 +217,7 @@ func TestGetMaxPccRuleIdNum(t *testing.T) {
 		},
 		{
 			name: "falls back when no numeric ids found",
-			pccRules: map[string]models.PccRule{
+			pccRules: map[string]*models.PccRule{
 				"rule-a": {},
 				"rule-b": {},
 			},
@@ -231,5 +231,150 @@ func TestGetMaxPccRuleIdNum(t *testing.T) {
 				t.Fatalf("getMaxPccRuleIdNum() = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// None of the procedures that hold the session's policy lock had a test that drove it, so nothing
+// would have caught a path that takes the lock and returns without releasing it. That failure is
+// silent until the next request for the same session, which then waits for a lock nobody will
+// give back — the session is wedged for the lifetime of the process, and the same shape has
+// already been shipped once elsewhere in this project.
+//
+// Driven twice, and the lock is checked between the calls: TryLock reports a lock left held
+// immediately, rather than the second call hanging the suite to say the same thing.
+func TestDeleteAppSessionContextReleasesThePolicyLock(t *testing.T) {
+	smPolicy := establishedSession(t, nil, &models.SmPolicyDecision{
+		PccRules: map[string]*models.PccRule{},
+	})
+	// The shared fixture leaves PcfUe unset, and this procedure builds its notification's resource
+	// URI from it.
+	smPolicy.PcfUe = &pcfContext.UeContext{Supi: testEstablishedSupi}
+
+	for round, appSessID := range []string{"app-lock-1", "app-lock-2"} {
+		pcfContext.PCF_Self().AppSessionPool.Store(appSessID, &pcfContext.AppSessionData{
+			AppSessionId:      appSessID,
+			SmPolicyData:      smPolicy,
+			RelatedPccRuleIds: map[string]string{},
+			Events:            map[models.AfEventPcf]models.AfNotifMethod{},
+		})
+		smPolicy.AddAppSession(appSessID)
+		t.Cleanup(func() { pcfContext.PCF_Self().AppSessionPool.Delete(appSessID) })
+
+		if problem := DeleteAppSessionContextProcedure(appSessID, nil); problem != nil {
+			t.Fatalf("call %d: unexpected problem details: %+v", round+1, problem)
+		}
+		if !smPolicy.PolicyMu.TryLock() {
+			t.Fatalf("call %d returned with the policy lock still held: the next request for this "+
+				"session would wait for it forever", round+1)
+		}
+		smPolicy.PolicyMu.Unlock()
+	}
+}
+
+// 5QI 66 is a GBR resource type in TS 23.501 table 5.7.4-1 but fails a 5QI <= 4 test, so the
+// QoS data for such a flow was created and stored with no rates at all: the media component's
+// requested bandwidth was never read and no guaranteed rate was authorised.
+func TestHandleCombinedMediaSubComponentsAuthorisesGbr5QIAboveFour(t *testing.T) {
+	smPolicy := newCombinedMediaTestPolicy()
+	medComp := &models.MediaComponent{
+		FStatus: models.FLOWSTATUS_ENABLED.Ptr(),
+		MarBwUl: new("1 Mbps"),
+		MarBwDl: new("2 Mbps"),
+	}
+	medSubComps := []models.MediaSubComponent{{
+		FNum:    1,
+		FStatus: models.FLOWSTATUS_ENABLED.Ptr(),
+		FDescs: []string{
+			"permit out ip from any to 10.0.0.1",
+			"permit in ip from 10.0.0.1 to any",
+		},
+	}}
+	flowInfos := []models.FlowInformation{
+		{FlowDescription: new("permit out ip from any to 10.0.0.1")},
+	}
+
+	pccRule, problemDetails := handleCombinedMediaSubComponents(smPolicy, medComp, medSubComps, 66, flowInfos)
+	if problemDetails != nil {
+		t.Fatalf("unexpected problem details: %+v", problemDetails)
+	}
+	if pccRule == nil || len(pccRule.RefQosData) == 0 {
+		t.Fatal("expected a PCC rule referencing QoS data")
+		return
+	}
+	if smPolicy.PolicyDecision.QosDecs == nil {
+		t.Fatal("expected QoS decisions to be created")
+		return
+	}
+	qosData, ok := (*smPolicy.PolicyDecision.QosDecs)[pccRule.RefQosData[0]]
+	if !ok {
+		t.Fatalf("expected QoS data %q to exist", pccRule.RefQosData[0])
+	}
+	if qosData.GetGbrUl() == "" || qosData.GetGbrDl() == "" {
+		t.Errorf("a GBR 5QI must be authorised a guaranteed rate, got UL %q and DL %q",
+			qosData.GetGbrUl(), qosData.GetGbrDl())
+	}
+}
+
+// A downlink-only request against an exhausted downlink budget. The rollback used to dereference
+// qosData.GbrUl unconditionally, and on this path the uplink was never touched so that field is
+// unset -- an unset NullableString's Get() is nil, so the handler panicked instead of returning the
+// authorization error. Reachable only once the GBR path widened past 5QI 4, which is what this
+// branch does.
+func TestModifyRemainBitRateDoesNotPanicOnADownlinkOnlyRequest(t *testing.T) {
+	remainUl, remainDl := 4096.0, 1.0
+	smPolicy := &pcfContext.UeSmPolicyData{
+		RemainGbrUL: &remainUl,
+		RemainGbrDL: &remainDl,
+	}
+	qosData := models.QosData{QosId: "qos-1"}
+	qosData.SetGbrDl("100 Mbps")
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("modifyRemainBitRate panicked instead of refusing the request: %v", r)
+		}
+	}()
+
+	problemDetails := modifyRemainBitRate(smPolicy, &qosData, false, true)
+	if problemDetails == nil {
+		t.Fatal("expected the downlink debit to be refused")
+	}
+	if remainUl != 4096 {
+		t.Errorf("uplink budget = %v kbps, want it untouched at 4096: nothing was taken for it", remainUl)
+	}
+}
+
+// A downlink-only update against a QoS data entry that already carries an uplink rate nobody
+// debited — the shape of a rule the slice policy supplied, which two of this function's call sites
+// read straight out of the stored decision. Recording both directions would enter that uplink in
+// the ledger, and releasing the rule would then credit an aggregate that was never charged.
+func TestModifyRemainBitRateRecordsOnlyTheDirectionsItDebited(t *testing.T) {
+	remainUl, remainDl := 100000.0, 100000.0
+	smPolicy := &pcfContext.UeSmPolicyData{
+		RemainGbrUL: &remainUl,
+		RemainGbrDL: &remainDl,
+	}
+	qosData := models.QosData{QosId: "qos-1"}
+	// Came from the slice policy: a rate is present, but nothing was ever taken for it.
+	qosData.SetGbrUl("5 Mbps")
+	qosData.SetGbrDl("2 Mbps")
+
+	if problemDetails := modifyRemainBitRate(smPolicy, &qosData, false, true); problemDetails != nil {
+		t.Fatalf("downlink-only update refused: %+v", problemDetails)
+	}
+	if remainDl != 100000-2048 {
+		t.Fatalf("downlink budget = %v kbps, want it debited by 2 Mbps to 97952", remainDl)
+	}
+	if remainUl != 100000 {
+		t.Fatalf("uplink budget = %v kbps, want it untouched at 100000", remainUl)
+	}
+
+	// Releasing the rule must give back only what was taken.
+	smPolicy.IncreaseRemainGBR("qos-1")
+	if remainUl != 100000 {
+		t.Errorf("uplink budget = %v kbps after release, want 100000: the 5 Mbps was never debited", remainUl)
+	}
+	if remainDl != 100000 {
+		t.Errorf("downlink budget = %v kbps after release, want it restored to 100000", remainDl)
 	}
 }

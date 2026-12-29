@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/omec-project/openapi/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
 	"github.com/omec-project/pcf/logger"
 )
 
@@ -73,6 +73,13 @@ func RegisterNotifyDispatcher() error {
 		return err
 	}
 	return nil
+}
+
+// UnregisterNotifyDispatcher undoes RegisterNotifyDispatcher, so that a test which registered the
+// process-wide dispatcher to observe a notification does not leave it in place for tests that
+// expect notifications to be dropped. Nothing in the service calls it.
+func UnregisterNotifyDispatcher() {
+	notifyDispatcher = nil
 }
 
 func DispatchSendSMPolicyUpdateNotifyEvent(uri string, request *models.SmPolicyNotification) {

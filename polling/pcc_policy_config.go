@@ -12,11 +12,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
-	"github.com/omec-project/openapi/v2/nfConfigApi"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/nfConfigApi"
+	"github.com/5GC-DEV/util-cdac/idgenerator"
+	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/logger"
-	"github.com/omec-project/util/idgenerator"
 )
 
 var (
@@ -76,16 +76,16 @@ var createPccPolicies = func(idGenerator *idgenerator.IDGenerator, policyControl
 		return
 	}
 	snssai := models.Snssai{
-		Sst: policyControlConfig.Snssai.Sst,
+		Sst: policyControlConfig.Snssai.GetSst(),
 	}
 	if sd, ok := policyControlConfig.Snssai.GetSdOk(); ok {
 		snssai.Sd = sd
 	}
-	pccPolicy := makePccPolicy(idGenerator, policyControlConfig.PccRules)
+	pccPolicy := makePccPolicy(idGenerator, snssai, policyControlConfig.PccRules)
 	pccPolicies[SnssaiToKey(snssai)] = pccPolicy
 }
 
-func makePccPolicy(idGenerator *idgenerator.IDGenerator, pccRules []nfConfigApi.PccRule) (pccPolicy *PccPolicy) {
+func makePccPolicy(idGenerator *idgenerator.IDGenerator, snssai models.Snssai, pccRules []nfConfigApi.PccRule) (pccPolicy *PccPolicy) {
 	pccPolicy = &PccPolicy{
 		TraffContDecs: make(map[string]*models.TrafficControlData),
 		QosDecs:       make(map[string]*models.QosData),
@@ -101,24 +101,25 @@ func makePccPolicy(idGenerator *idgenerator.IDGenerator, pccRules []nfConfigApi.
 		flowInfos, traffContDecs := makeFlowInfosAndTrafficContDesc(idGenerator, pccrule.Flows)
 		refTcData := make([]string, 0, len(traffContDecs))
 		for _, tcData := range traffContDecs {
-			refTcData = append(refTcData, tcData.TcId)
-			pccPolicy.TraffContDecs[tcData.TcId] = &tcData
+			refTcData = append(refTcData, tcData.GetTcId())
+			pccPolicy.TraffContDecs[tcData.GetTcId()] = &tcData
 		}
 
-		qos := makeQosDesc(id, pccrule.Qos)
+		warnIfGuaranteedRateIsUnenforceable(snssai, pccrule.GetRuleId(), pccrule.GetQos())
+		qos := makeQosDesc(id, pccrule.GetQos())
 		if hasDefaultQosFlow(flowInfos) {
-			qos.DefQosFlowIndication = openapi.PtrBool(true)
+			qos.SetDefQosFlowIndication(true)
 		}
 		pccPolicy.QosDecs[qos.QosId] = &qos
 
 		rule := models.NewPccRule(strconv.FormatInt(id, 10))
-		if pccrule.Precedence != 0 {
-			rule.SetPrecedence(pccrule.Precedence)
+		if pccrule.GetPrecedence() != 0 {
+			rule.SetPrecedence(pccrule.GetPrecedence())
 		}
 		rule.SetFlowInfos(flowInfos)
 		rule.SetRefTcData(refTcData)
-		rule.SetRefQosData([]string{qos.QosId})
-		pccPolicy.PccRules[pccrule.RuleId] = rule
+		rule.SetRefQosData([]string{qos.GetQosId()})
+		pccPolicy.PccRules[pccrule.GetRuleId()] = rule
 	}
 	return pccPolicy
 }
@@ -133,35 +134,77 @@ func hasDefaultQosFlow(flows []models.FlowInformation) bool {
 	return false
 }
 
-func makeQosDesc(id int64, pccQos nfConfigApi.PccQos) models.QosData {
-	qos := models.QosData{
-		QosId: strconv.FormatInt(id, 10),
-		Arp: &models.Arp{
-			PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(pccQos.Arp.GetPriorityLevel())),
-		},
+// warnIfGuaranteedRateIsUnenforceable reports a guaranteed rate configured against a standardised
+// Non-GBR 5QI, which is a misconfiguration the operator gets no other signal about: the rate is
+// carried, the session is established, and nothing guarantees anything.
+//
+// Warned rather than dropped. Refusing the rate would discard configuration on the strength of a
+// 5QI the operator may be about to correct, and the SMF decides whether to put a GBR IE on the QER
+// by whether the rates are present, so dropping it here would quietly change what the user plane
+// is programmed with rather than only what is logged.
+//
+// Only the standardised Non-GBR values are worth warning about. A value outside table 5.7.4-1 is
+// dynamically assigned and carries its own QoS characteristics, which is how a guarantee has to be
+// expressed over a link that no standardised GBR 5QI fits.
+//
+// It takes the rule id rather than the generated QoS id because the point is to name the rule the
+// operator wrote, in the identifier they wrote it under — and the slice with it, because a rule id
+// is only unique within one, so two slices can each hold a "rule1" and only one of them be wrong.
+func warnIfGuaranteedRateIsUnenforceable(snssai models.Snssai, ruleID string, pccQos nfConfigApi.PccQos) {
+	if !pcfContext.IsStandardisedNonGbr5QI(pccQos.GetFiveQi()) {
+		return
 	}
-	if pccQos.FiveQi != 0 {
-		qos.Var5qi = openapi.PtrInt32(pccQos.FiveQi)
+	gbrUl, gbrDl := pccQos.GetGbrUl(), pccQos.GetGbrDl()
+	if gbrUl == "" && gbrDl == "" {
+		return
+	}
+	logger.PollConfigLog.Warnf(
+		"PCC rule %q in slice %s configures a guaranteed bit rate (UL %q, DL %q) against 5QI %d, which TS 23.501 table 5.7.4-1 gives a Non-GBR resource type; the rate is carried as configured but nothing will guarantee it",
+		ruleID, describeSnssai(snssai), gbrUl, gbrDl, pccQos.GetFiveQi())
+}
+
+// describeSnssai names a slice the way an operator configured it. The SD is optional in an
+// S-NSSAI, so it is omitted rather than rendered empty when there is none.
+func describeSnssai(snssai models.Snssai) string {
+	if sd := snssai.GetSd(); sd != "" {
+		return fmt.Sprintf("SST %d SD %s", snssai.GetSst(), sd)
+	}
+	return fmt.Sprintf("SST %d", snssai.GetSst())
+}
+
+func makeQosDesc(id int64, pccQos nfConfigApi.PccQos) models.QosData {
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(pccQos.Arp.GetPriorityLevel())
+	qos := models.NewQosData(strconv.FormatInt(id, 10))
+	qos.SetArp(*arp)
+	if pccQos.GetFiveQi() != 0 {
+		qos.SetVar5qi(pccQos.GetFiveQi())
 	}
 	if MaxbrUl, ok := pccQos.GetMaxBrUlOk(); ok {
-		qos.MaxbrUl = *openapi.NewNullableString(MaxbrUl)
+		qos.SetMaxbrUl(*MaxbrUl)
 	}
 	if MaxbrDl, ok := pccQos.GetMaxBrDlOk(); ok {
-		qos.MaxbrDl = *openapi.NewNullableString(MaxbrDl)
+		qos.SetMaxbrDl(*MaxbrDl)
 	}
-	switch pccQos.Arp.PreemptCap {
+	if GbrUl, ok := pccQos.GetGbrUlOk(); ok {
+		qos.SetGbrUl(*GbrUl)
+	}
+	if GbrDl, ok := pccQos.GetGbrDlOk(); ok {
+		qos.SetGbrDl(*GbrDl)
+	}
+	switch pccQos.Arp.GetPreemptCap() {
 	case nfConfigApi.PREEMPTCAP_NOT_PREEMPT:
-		qos.Arp.PreemptCap = models.PREEMPTIONCAPABILITY_NOT_PREEMPT
+		qos.Arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
 	case nfConfigApi.PREEMPTCAP_MAY_PREEMPT:
-		qos.Arp.PreemptCap = models.PREEMPTIONCAPABILITY_MAY_PREEMPT
+		qos.Arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
 	}
-	switch pccQos.Arp.PreemptVuln {
+	switch pccQos.Arp.GetPreemptVuln() {
 	case nfConfigApi.PREEMPTVULN_NOT_PREEMPTABLE:
-		qos.Arp.PreemptVuln = models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE
+		qos.Arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
 	case nfConfigApi.PREEMPTVULN_PREEMPTABLE:
-		qos.Arp.PreemptVuln = models.PREEMPTIONVULNERABILITY_PREEMPTABLE
+		qos.Arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
 	}
-	return qos
+	return *qos
 }
 
 func makeFlowInfosAndTrafficContDesc(idGenerator *idgenerator.IDGenerator, pccFlows []nfConfigApi.PccFlow) ([]models.FlowInformation, []models.TrafficControlData) {
@@ -176,7 +219,7 @@ func makeFlowInfosAndTrafficContDesc(idGenerator *idgenerator.IDGenerator, pccFl
 		}
 
 		var direction models.FlowDirectionRm
-		switch pccFlow.Direction {
+		switch pccFlow.GetDirection() {
 		case nfConfigApi.DIRECTION_DOWNLINK:
 			direction = models.FLOWDIRECTIONRM_DOWNLINK
 		case nfConfigApi.DIRECTION_UPLINK:
@@ -189,15 +232,14 @@ func makeFlowInfosAndTrafficContDesc(idGenerator *idgenerator.IDGenerator, pccFl
 			direction = models.FLOWDIRECTIONRM_UNSPECIFIED
 		}
 
-		flow := models.FlowInformation{
-			PackFiltId:      openapi.PtrString(strconv.FormatInt(id, 10)),
-			FlowDescription: openapi.PtrString(pccFlow.GetDescription()),
-			FlowDirection:   direction.Ptr(),
-		}
-		parsedFlows = append(parsedFlows, flow)
+		flow := models.NewFlowInformation()
+		flow.SetPackFiltId(strconv.FormatInt(id, 10))
+		flow.SetFlowDescription(pccFlow.GetDescription())
+		flow.SetFlowDirection(direction)
+		parsedFlows = append(parsedFlows, *flow)
 
 		var status models.FlowStatus
-		switch pccFlow.Status {
+		switch pccFlow.GetStatus() {
 		case nfConfigApi.STATUS_ENABLED:
 			status = models.FLOWSTATUS_ENABLED
 		case nfConfigApi.STATUS_DISABLED:
@@ -211,45 +253,43 @@ func makeFlowInfosAndTrafficContDesc(idGenerator *idgenerator.IDGenerator, pccFl
 		}
 
 		// traffic control info set based on flow at present
-		tcData := models.TrafficControlData{
-			TcId:       strconv.FormatInt(id, 10),
-			FlowStatus: status.Ptr(),
-		}
-		parsedTrafficControl = append(parsedTrafficControl, tcData)
+		tcData := models.NewTrafficControlData(strconv.FormatInt(id, 10))
+		tcData.SetFlowStatus(status)
+		parsedTrafficControl = append(parsedTrafficControl, *tcData)
 	}
 	return parsedFlows, parsedTrafficControl
 }
 
 func (p PccPolicy) String() string {
-	var s string
+	var builder strings.Builder
 
-	s += "PccRules:\n"
+	builder.WriteString("PccRules:\n")
 	for name, rule := range p.PccRules {
-		s += fmt.Sprintf("  PccRule[%v]: RuleId: %v, Precedence: %v\n", name, rule.PccRuleId, rule.Precedence)
+		fmt.Fprintf(&builder, "  PccRule[%v]: RuleId: %v, Precedence: %v\n", name, rule.PccRuleId, rule.Precedence)
 		for i, refQos := range rule.RefQosData {
-			s += fmt.Sprintf("    RefQosData[%v]: %s\n", i, refQos)
+			fmt.Fprintf(&builder, "    RefQosData[%v]: %s\n", i, refQos)
 		}
 		for i, refTc := range rule.RefTcData {
-			s += fmt.Sprintf("    RefTcData[%v]: %s\n", i, refTc)
+			fmt.Fprintf(&builder, "    RefTcData[%v]: %s\n", i, refTc)
 		}
 		for i, flow := range rule.FlowInfos {
-			s += fmt.Sprintf("    FlowInfo[%v]: FlowDesc: %v, TrafficClass: %v, FlowDir: %v\n", i, flow.FlowDescription, flow.TosTrafficClass, flow.FlowDirection)
+			fmt.Fprintf(&builder, "    FlowInfo[%v]: FlowDesc: %v, TrafficClass: %v, FlowDir: %v\n", i, flow.FlowDescription, flow.TosTrafficClass, flow.FlowDirection)
 		}
 	}
 
-	s += "QosDecs:\n"
+	builder.WriteString("QosDecs:\n")
 	for name, qos := range p.QosDecs {
-		s += fmt.Sprintf("  QosDec[%v]: QosId: %v, 5Qi: %v, MaxbrUl: %v, MaxbrDl: %v, GbrDl: %v, GbrUl: %v, PriorityLevel: %v\n",
+		fmt.Fprintf(&builder, "  QosDec[%v]: QosId: %v, 5Qi: %v, MaxbrUl: %v, MaxbrDl: %v, GbrDl: %v, GbrUl: %v, PriorityLevel: %v\n",
 			name, qos.QosId, qos.Var5qi, qos.MaxbrUl, qos.MaxbrDl, qos.GbrDl, qos.GbrUl, qos.PriorityLevel)
 		if qos.Arp != nil {
-			s += fmt.Sprintf("    Arp: PL: %v, PC: %v, PV: %v\n", qos.Arp.PriorityLevel, qos.Arp.PreemptCap, qos.Arp.PreemptVuln)
+			fmt.Fprintf(&builder, "    Arp: PL: %v, PC: %v, PV: %v\n", qos.Arp.PriorityLevel, qos.Arp.PreemptCap, qos.Arp.PreemptVuln)
 		}
 	}
 
-	s += "TrafficControlDecs:\n"
+	builder.WriteString("TrafficControlDecs:\n")
 	for name, tr := range p.TraffContDecs {
-		s += fmt.Sprintf("  TrafficDec[%v]: TcId: %v, FlowStatus: %v\n", name, tr.TcId, tr.FlowStatus)
+		fmt.Fprintf(&builder, "  TrafficDec[%v]: TcId: %v, FlowStatus: %v\n", name, tr.TcId, tr.FlowStatus)
 	}
 
-	return s
+	return builder.String()
 }

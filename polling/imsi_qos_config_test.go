@@ -16,16 +16,35 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
-	"github.com/omec-project/openapi/v2/nfConfigApi"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/nfConfigApi"
 	"github.com/omec-project/pcf/factory"
 )
 
 const (
-	testValidImsi = "imsi-001010123456789"
-	testValidDnn  = "internet"
+	testValidImsi           = "imsi-001010123456789"
+	testValidDnn            = "internet"
+	testMbrUplink1Gbps      = "1 Gbps"
+	testMbrDownlink500Mbps  = "500 Mbps"
+	testSessRuleIdInternet1 = "internet-1"
 )
+
+// newExpectedSessionRule builds the SessionRule expected from an ImsiQos config entry.
+func newExpectedSessionRule(sessRuleId, mbrUplink, mbrDownlink string, fiveQi, arpPriorityLevel int32) *models.SessionRule {
+	sessionRule := models.NewSessionRule(sessRuleId)
+	sessionRule.SetAuthSessAmbr(*models.NewAmbr(mbrUplink, mbrDownlink))
+
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(arpPriorityLevel)
+	arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
+	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_PREEMPTABLE)
+	authDefQos := models.NewAuthorizedDefaultQosWithDefaults()
+	authDefQos.SetVar5qi(fiveQi)
+	authDefQos.SetArp(*arp)
+	sessionRule.SetAuthDefQos(*authDefQos)
+
+	return sessionRule
+}
 
 func TestGetImsiSessionRules_Success(t *testing.T) {
 	originalPcfConfig := factory.PcfConfig
@@ -39,34 +58,20 @@ func TestGetImsiSessionRules_Success(t *testing.T) {
 		{
 			name: "single imsi qos",
 			input: []nfConfigApi.ImsiQos{{
-				MbrUplink:        "1 Gbps",
-				MbrDownlink:      "500 Mbps",
+				MbrUplink:        testMbrUplink1Gbps,
+				MbrDownlink:      testMbrDownlink500Mbps,
 				FiveQi:           9,
 				ArpPriorityLevel: 2,
 			}},
 			expectedSessionRules: map[string]*models.SessionRule{
-				"internet-1": {
-					SessRuleId: "internet-1",
-					AuthSessAmbr: &models.Ambr{
-						Uplink:   "1 Gbps",
-						Downlink: "500 Mbps",
-					},
-					AuthDefQos: &models.AuthorizedDefaultQos{
-						Var5qi: openapi.PtrInt32(9),
-						Arp: &models.Arp{
-							PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(2)),
-							PreemptCap:    models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
-							PreemptVuln:   models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
-						},
-					},
-				},
+				testSessRuleIdInternet1: newExpectedSessionRule(testSessRuleIdInternet1, testMbrUplink1Gbps, testMbrDownlink500Mbps, 9, 2),
 			},
 		},
 		{
 			name: "multiple imsi qos",
 			input: []nfConfigApi.ImsiQos{{
-				MbrUplink:        "1 Gbps",
-				MbrDownlink:      "500 Mbps",
+				MbrUplink:        testMbrUplink1Gbps,
+				MbrDownlink:      testMbrDownlink500Mbps,
 				FiveQi:           9,
 				ArpPriorityLevel: 2,
 			}, {
@@ -81,51 +86,9 @@ func TestGetImsiSessionRules_Success(t *testing.T) {
 				ArpPriorityLevel: 7,
 			}},
 			expectedSessionRules: map[string]*models.SessionRule{
-				"internet-1": {
-					SessRuleId: "internet-1",
-					AuthSessAmbr: &models.Ambr{
-						Uplink:   "1 Gbps",
-						Downlink: "500 Mbps",
-					},
-					AuthDefQos: &models.AuthorizedDefaultQos{
-						Var5qi: openapi.PtrInt32(9),
-						Arp: &models.Arp{
-							PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(2)),
-							PreemptCap:    models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
-							PreemptVuln:   models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
-						},
-					},
-				},
-				"internet-2": {
-					SessRuleId: "internet-2",
-					AuthSessAmbr: &models.Ambr{
-						Uplink:   "2 Mbps",
-						Downlink: "12 Kbps",
-					},
-					AuthDefQos: &models.AuthorizedDefaultQos{
-						Var5qi: openapi.PtrInt32(8),
-						Arp: &models.Arp{
-							PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(1)),
-							PreemptCap:    models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
-							PreemptVuln:   models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
-						},
-					},
-				},
-				"internet-3": {
-					SessRuleId: "internet-3",
-					AuthSessAmbr: &models.Ambr{
-						Uplink:   "17 Gbps",
-						Downlink: "90 Mbps",
-					},
-					AuthDefQos: &models.AuthorizedDefaultQos{
-						Var5qi: openapi.PtrInt32(2),
-						Arp: &models.Arp{
-							PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(7)),
-							PreemptCap:    models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
-							PreemptVuln:   models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
-						},
-					},
-				},
+				testSessRuleIdInternet1: newExpectedSessionRule(testSessRuleIdInternet1, testMbrUplink1Gbps, testMbrDownlink500Mbps, 9, 2),
+				"internet-2":            newExpectedSessionRule("internet-2", "2 Mbps", "12 Kbps", 8, 1),
+				"internet-3":            newExpectedSessionRule("internet-3", "17 Gbps", "90 Mbps", 2, 7),
 			},
 		},
 	}
@@ -183,8 +146,8 @@ func TestGetImsiSessionRules_FetchFailsDueToUnreachableWebconsole(t *testing.T) 
 		w.Header().Set("Content-Type", applicationJson)
 		w.WriteHeader(http.StatusOK)
 		retrievedSessionRules := []nfConfigApi.ImsiQos{{
-			MbrUplink:        "1 Gbps",
-			MbrDownlink:      "500 Mbps",
+			MbrUplink:        testMbrUplink1Gbps,
+			MbrDownlink:      testMbrDownlink500Mbps,
 			FiveQi:           9,
 			ArpPriorityLevel: 2,
 		}}

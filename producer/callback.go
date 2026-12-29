@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/omec-project/openapi/v2/models"
-	nrfCache "github.com/omec-project/openapi/v2/nrfcache"
-	"github.com/omec-project/openapi/v2/utils"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	nrfCache "github.com/5GC-DEV/openapi-cdac/v2/nrfcache"
+	"github.com/5GC-DEV/openapi-cdac/v2/utils"
+	"github.com/5GC-DEV/util-cdac/httpwrapper"
 	"github.com/omec-project/pcf/consumer"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/logger"
-	"github.com/omec-project/util/httpwrapper"
 )
 
 var (

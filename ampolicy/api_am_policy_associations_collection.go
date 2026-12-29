@@ -22,47 +22,47 @@ package ampolicy
 import (
 	"net/http"
 
+	"github.com/5GC-DEV/openapi-cdac/v2"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/utils"
+	"github.com/5GC-DEV/util-cdac/httpwrapper"
 	"github.com/gin-gonic/gin"
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
-	"github.com/omec-project/openapi/v2/utils"
 	"github.com/omec-project/pcf/logger"
 	"github.com/omec-project/pcf/producer"
 	"github.com/omec-project/pcf/util"
-	"github.com/omec-project/util/httpwrapper"
 )
 
 // Post /policies
 // Create individual AM policy association.
 func HTTPCreateIndividualAMPolicyAssociation(c *gin.Context) {
-	logger.AMpolicylog.Infoln("Handle Post /policies")
-	var policyAssociationRequest models.PolicyAssociationRequest
+	logger.AMpolicyLog.Infoln("Handle Post /policies")
+	policyAssociationRequest := models.NewPolicyAssociationRequestWithDefaults()
 
 	requestBody, err := c.GetRawData()
 	if err != nil {
 		problemDetail := utils.ProblemDetailsSystemFailure(err.Error())
-		logger.AMpolicylog.Errorf("Get Request Body error: %+v", err)
+		logger.AMpolicyLog.Errorf("Get Request Body error: %+v", err)
 		c.JSON(http.StatusInternalServerError, problemDetail)
 		return
 	}
 
-	err = openapi.Decode(&policyAssociationRequest, requestBody, "application/json")
+	err = openapi.Decode(policyAssociationRequest, requestBody, "application/json")
 	if err != nil {
 		problemDetail := "[Request Body] " + err.Error()
 		rsp := utils.ProblemDetailsMalformedRequestSyntax(problemDetail)
-		logger.AMpolicylog.Errorln(problemDetail)
+		logger.AMpolicyLog.Errorln(problemDetail)
 		c.JSON(http.StatusBadRequest, rsp)
 		return
 	}
 
-	if policyAssociationRequest.Supi == "" || policyAssociationRequest.NotificationUri == "" {
+	if policyAssociationRequest.GetSupi() == "" || policyAssociationRequest.GetNotificationUri() == "" {
 		rsp := util.GetProblemDetail("Missing mandatory IE", util.ERROR_REQUEST_PARAMETERS)
 		logger.HandlerLog.Errorln(rsp.GetDetail())
 		c.JSON(int(rsp.GetStatus()), rsp)
 		return
 	}
 
-	req := httpwrapper.NewRequest(c.Request, policyAssociationRequest)
+	req := httpwrapper.NewRequest(c.Request, *policyAssociationRequest)
 	req.Params["polAssoId"], _ = c.Params.Get("polAssoId")
 
 	rsp := producer.HandlePostPolicies(req)
@@ -73,7 +73,7 @@ func HTTPCreateIndividualAMPolicyAssociation(c *gin.Context) {
 
 	responseBody, err := openapi.SetBody(rsp.Body, "application/json")
 	if err != nil {
-		logger.AMpolicylog.Errorln(err)
+		logger.AMpolicyLog.Errorln(err)
 		problemDetails := utils.ProblemDetailsSystemFailure(err.Error())
 		c.JSON(http.StatusInternalServerError, problemDetails)
 	} else {

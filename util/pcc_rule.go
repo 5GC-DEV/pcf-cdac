@@ -8,8 +8,7 @@ package util
 import (
 	"fmt"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
 	"github.com/omec-project/pcf/logger"
 )
 
@@ -24,22 +23,22 @@ var MediaTypeTo5qiMap = map[models.MediaType]int32{
 	models.MEDIATYPE_OTHER:       9,
 }
 
-// GetPccRuleId returns the PCC Rule ID as a plain numeric string.
-func GetPccRuleId(id int32) string {
+// getPccRuleId returns the PCC Rule ID as a plain numeric string.
+func getPccRuleId(id int32) string {
 	return fmt.Sprintf("%d", id)
 }
 
-// GetQosId returns the QoS ID as a plain numeric string.
-func GetQosId(id int32) string {
+// getQosId returns the QoS ID as a plain numeric string.
+func getQosId(id int32) string {
 	return fmt.Sprintf("%d", id)
 }
 
-// GetTcId returns the Traffic Control ID as a plain numeric string.
-func GetTcId(id int32) string {
+// getTcId returns the Traffic Control ID as a plain numeric string.
+func getTcId(id int32) string {
 	return fmt.Sprintf("%d", id)
 }
 
-// GetChgId returns the Charging ID in the format "ChgId-<id>".
+// GetChgId returns the charging ID in the format "ChgId-<id>".
 func GetChgId(id int32) string {
 	return fmt.Sprintf("ChgId-%d", id)
 }
@@ -55,25 +54,25 @@ func GetPackFiltId(id int32) string {
 	return fmt.Sprintf("%d", id)
 }
 
-// CreatePccRule with param id, precedence, flow information, appID
+// CreatePccRule creates a PCC rule with the supplied ID, precedence, flow information, and application ID.
 func CreatePccRule(id, precedence int32, flowInfo []models.FlowInformation, appID string) *models.PccRule {
-	rule := models.NewPccRule(GetPccRuleId(id))
+	rule := models.NewPccRule(getPccRuleId(id))
 	rule.SetAppId(appID)
 	rule.SetFlowInfos(flowInfo)
 	rule.SetPrecedence(precedence)
 	return rule
 }
 
-func CreateQosData(id, var5qi, arp int32) models.QosData {
-	qosId := GetQosId(id)
-	logger.PolicyAuthorizationlog.Debugf("Creating QosData: QosId [%s], Var5qi [%d], ARP PriorityLevel [%d]", qosId, var5qi, arp)
-	return models.QosData{
-		QosId:  GetQosId(id),
-		Var5qi: openapi.PtrInt32(var5qi),
-		Arp: &models.Arp{
-			PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(arp)),
-		},
-	}
+func CreateQosData(id, var5qi, arpPriority int32) models.QosData {
+	arp := models.NewArpWithDefaults()
+	arp.SetPriorityLevel(arpPriority)
+	arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_NOT_PREEMPT)
+	arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
+	qosData := models.QosData{}
+	qosData.SetQosId(getQosId(id))
+	qosData.SetVar5qi(var5qi)
+	qosData.SetArp(*arp)
+	return qosData
 }
 
 func CreateTcData(id int32, fullID string, flowStatus models.FlowStatus) *models.TrafficControlData {
@@ -81,22 +80,28 @@ func CreateTcData(id int32, fullID string, flowStatus models.FlowStatus) *models
 		flowStatus = models.FLOWSTATUS_ENABLED
 	}
 	if fullID == "" {
-		fullID = GetTcId(id)
+		fullID = getTcId(id)
 	}
-	return &models.TrafficControlData{
-		TcId:       fullID,
-		FlowStatus: flowStatus.Ptr(),
-	}
+	trafficControlData := models.NewTrafficControlData(fullID)
+	trafficControlData.SetFlowStatus(flowStatus)
+	return trafficControlData
 }
 
 func CreateUmData(umId string, thresh models.UsageThreshold) models.UsageMonitoringData {
-	return models.UsageMonitoringData{
-		UmId:                    umId,
-		VolumeThreshold:         *openapi.NewNullableInt64(thresh.TotalVolume),
-		VolumeThresholdUplink:   *openapi.NewNullableInt64(thresh.UplinkVolume),
-		VolumeThresholdDownlink: *openapi.NewNullableInt64(thresh.DownlinkVolume),
-		TimeThreshold:           *openapi.NewNullableInt32(thresh.Duration),
+	usageMonitoringData := models.NewUsageMonitoringData(umId)
+	if thresh.HasTotalVolume() {
+		usageMonitoringData.SetVolumeThreshold(thresh.GetTotalVolume())
 	}
+	if thresh.HasUplinkVolume() {
+		usageMonitoringData.SetVolumeThresholdUplink(thresh.GetUplinkVolume())
+	}
+	if thresh.HasDownlinkVolume() {
+		usageMonitoringData.SetVolumeThresholdDownlink(thresh.GetDownlinkVolume())
+	}
+	if thresh.HasDuration() {
+		usageMonitoringData.SetTimeThreshold(thresh.GetDuration())
+	}
+	return *usageMonitoringData
 }
 
 // Convert Packet Filter information list to Flow Information List(Packet Filter Usage always true),
@@ -109,30 +114,30 @@ func ConvertPacketInfoToFlowInformation(infos []models.PacketFilterInfo) (flowIn
 			flowDirection = models.FLOWDIRECTIONRM_UNSPECIFIED.Ptr()
 		}
 
-		flowInfo := models.FlowInformation{
-			FlowDescription:   info.PackFiltCont,
-			PackFiltId:        info.PackFiltId,
-			PacketFilterUsage: openapi.PtrBool(true),
-			TosTrafficClass:   *openapi.NewNullableString(info.TosTrafficClass),
-			Spi:               *openapi.NewNullableString(info.Spi),
-			FlowLabel:         *openapi.NewNullableString(info.FlowLabel),
-			FlowDirection:     flowDirection,
-		}
-		flowInfos = append(flowInfos, flowInfo)
+		flowInfo := models.NewFlowInformation()
+		flowInfo.SetFlowDescription(info.GetPackFiltCont())
+		flowInfo.SetPackFiltId(info.GetPackFiltId())
+		flowInfo.SetPacketFilterUsage(true)
+		flowInfo.SetTosTrafficClass(info.GetTosTrafficClass())
+		flowInfo.SetSpi(info.GetSpi())
+		flowInfo.SetFlowLabel(info.GetFlowLabel())
+		flowInfo.SetFlowDirection(*flowDirection)
+
+		flowInfos = append(flowInfos, *flowInfo)
 	}
 	return flowInfos
 }
 
-func GetPccRuleByAfAppId(pccRules map[string]models.PccRule, afAppId string) (string, models.PccRule, bool) {
+func GetPccRuleByAfAppId(pccRules map[string]*models.PccRule, afAppId string) (string, *models.PccRule, bool) {
 	for key, pccRule := range pccRules {
 		if pccRule.GetAppId() == afAppId {
 			return key, pccRule, true
 		}
 	}
-	return "", models.PccRule{}, false
+	return "", nil, false
 }
 
-func GetPccRuleByFlowInfos(pccRules map[string]models.PccRule, flowInfos []models.FlowInformation) (string, models.PccRule, bool) {
+func GetPccRuleByFlowInfos(pccRules map[string]*models.PccRule, flowInfos []models.FlowInformation) (string, *models.PccRule, bool) {
 	found := false
 	set := make(map[string]models.FlowInformation)
 
@@ -147,7 +152,7 @@ func GetPccRuleByFlowInfos(pccRules map[string]models.PccRule, flowInfos []model
 				found = false
 				break
 			} else {
-				logger.PolicyAuthorizationlog.Debugf(
+				logger.PolicyAuthorizationLog.Debugf(
 					"FlowDescription=%s from PCC Rule ID=%s matched in incoming set",
 					flowInfo.FlowDescription, pccRule.PccRuleId)
 			}
@@ -156,7 +161,7 @@ func GetPccRuleByFlowInfos(pccRules map[string]models.PccRule, flowInfos []model
 			return key, pccRule, true
 		}
 	}
-	return "", models.PccRule{}, false
+	return "", nil, false
 }
 
 func SetPccRuleRelatedData(decicion *models.SmPolicyDecision, pccRule *models.PccRule,
@@ -165,38 +170,38 @@ func SetPccRuleRelatedData(decicion *models.SmPolicyDecision, pccRule *models.Pc
 ) {
 	if tcData != nil {
 		if decicion.TraffContDecs == nil {
-			traffContDecs := make(map[string]models.TrafficControlData)
+			traffContDecs := make(map[string]*models.TrafficControlData)
 			decicion.TraffContDecs = &traffContDecs
 		}
-		(*decicion.TraffContDecs)[tcData.TcId] = *tcData
+		(*decicion.TraffContDecs)[tcData.TcId] = tcData
 		pccRule.RefTcData = []string{tcData.TcId}
 	}
 	if qosData != nil {
 		if decicion.QosDecs == nil {
-			qosDecs := make(map[string]models.QosData)
+			qosDecs := make(map[string]*models.QosData)
 			decicion.QosDecs = &qosDecs
 		}
-		(*decicion.QosDecs)[qosData.QosId] = *qosData
+		(*decicion.QosDecs)[qosData.QosId] = qosData
 		pccRule.RefQosData = []string{qosData.QosId}
 	}
 	if chgData != nil {
 		if decicion.ChgDecs == nil {
-			decicion.ChgDecs = make(map[string]models.ChargingData)
+			decicion.ChgDecs = make(map[string]*models.ChargingData)
 		}
-		decicion.ChgDecs[chgData.ChgId] = *chgData
+		decicion.ChgDecs[chgData.ChgId] = chgData
 		pccRule.RefChgData = []string{chgData.ChgId}
 	}
 	if umData != nil {
 		if decicion.UmDecs == nil {
-			decicion.UmDecs = make(map[string]models.UsageMonitoringData)
+			decicion.UmDecs = make(map[string]*models.UsageMonitoringData)
 		}
-		decicion.UmDecs[umData.UmId] = *umData
+		decicion.UmDecs[umData.UmId] = umData
 		pccRule.RefUmData = []string{umData.UmId}
 	}
 	if pccRule != nil {
 		if decicion.PccRules == nil {
-			decicion.PccRules = make(map[string]models.PccRule)
+			decicion.PccRules = make(map[string]*models.PccRule)
 		}
-		decicion.PccRules[pccRule.PccRuleId] = *pccRule
+		decicion.PccRules[pccRule.PccRuleId] = pccRule
 	}
 }

@@ -12,21 +12,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
-	"github.com/omec-project/openapi/v2/utils"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/utils"
+	"github.com/5GC-DEV/util-cdac/httpwrapper"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/internal/notifyevent"
 	"github.com/omec-project/pcf/logger"
 	stats "github.com/omec-project/pcf/metrics"
 	"github.com/omec-project/pcf/util"
-	"github.com/omec-project/util/httpwrapper"
 )
 
 const appSessionCallbackTimeout = 10 * time.Second
@@ -36,7 +37,7 @@ var appSessionCallbackHTTPClient = &http.Client{Timeout: appSessionCallbackTimeo
 func postAppSessionCallbackJSON(uri string, request any, callbackName string) {
 	payload, err := json.Marshal(request)
 	if err != nil {
-		logger.PolicyAuthorizationlog.Warnf("send %s Failed to marshal request[%s]", callbackName, err.Error())
+		logger.PolicyAuthorizationLog.Warnf("send %s Failed to marshal request[%s]", callbackName, err.Error())
 		return
 	}
 
@@ -45,7 +46,7 @@ func postAppSessionCallbackJSON(uri string, request any, callbackName string) {
 
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, uri, bytes.NewReader(payload))
 	if err != nil {
-		logger.PolicyAuthorizationlog.Warnf("send %s Failed to build request[%s]", callbackName, err.Error())
+		logger.PolicyAuthorizationLog.Warnf("send %s Failed to build request[%s]", callbackName, err.Error())
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -54,28 +55,28 @@ func postAppSessionCallbackJSON(uri string, request any, callbackName string) {
 	httpResponse, err := appSessionCallbackHTTPClient.Do(req)
 	if err != nil {
 		if httpResponse != nil {
-			logger.PolicyAuthorizationlog.Warnf("send %s Error[%s]", callbackName, httpResponse.Status)
+			logger.PolicyAuthorizationLog.Warnf("send %s Error[%s]", callbackName, httpResponse.Status)
 		} else {
-			logger.PolicyAuthorizationlog.Warnf("send %s Failed[%s]", callbackName, err.Error())
+			logger.PolicyAuthorizationLog.Warnf("send %s Failed[%s]", callbackName, err.Error())
 		}
 		return
 	} else if httpResponse == nil {
-		logger.PolicyAuthorizationlog.Warnf("send %s Failed[HTTP Response is nil]", callbackName)
+		logger.PolicyAuthorizationLog.Warnf("send %s Failed[HTTP Response is nil]", callbackName)
 		return
 	}
 	defer func() {
 		if rspCloseErr := httpResponse.Body.Close(); rspCloseErr != nil {
-			logger.PolicyAuthorizationlog.Errorf("%s response body cannot close: %+v", callbackName, rspCloseErr)
+			logger.PolicyAuthorizationLog.Errorf("%s response body cannot close: %+v", callbackName, rspCloseErr)
 		}
 	}()
 	if httpResponse.StatusCode != http.StatusOK && httpResponse.StatusCode != http.StatusNoContent {
-		logger.PolicyAuthorizationlog.Warnf("send %s Failed", callbackName)
+		logger.PolicyAuthorizationLog.Warnf("send %s Failed", callbackName)
 	} else {
-		logger.PolicyAuthorizationlog.Debugf("send %s Success", callbackName)
+		logger.PolicyAuthorizationLog.Debugf("send %s Success", callbackName)
 	}
 }
 
-func transferAfRoutReqRmToAfRoutReq(AfRoutReqRm models.AfRoutingRequirementRm) *models.AfRoutingRequirement {
+func transferAfRoutReqRmToAfRoutReq(AfRoutReqRm models.AfRoutingRequirementRm) models.AfRoutingRequirement {
 	spVal := models.SpatialValidity{
 		PresenceInfoList: AfRoutReqRm.SpVal.Get().GetPresenceInfoList(),
 	}
@@ -86,103 +87,125 @@ func transferAfRoutReqRmToAfRoutReq(AfRoutReqRm models.AfRoutingRequirementRm) *
 		TempVals:     AfRoutReqRm.TempVals,
 		UpPathChgSub: AfRoutReqRm.UpPathChgSub,
 	}
-	return &afRoutReq
+	return afRoutReq
+}
+
+// transferQosMonitoringInformationRmToQosMonitoringInformation only copies fields that
+// were present in the removal model, preserving optional-field absence.
+func transferQosMonitoringInformationRmToQosMonitoringInformation(qosMonRm *models.QosMonitoringInformationRm) *models.QosMonitoringInformation {
+	qosMon := models.NewQosMonitoringInformation()
+	if qosMonRm.HasRepThreshDl() {
+		qosMon.SetRepThreshDl(qosMonRm.GetRepThreshDl())
+	}
+	if qosMonRm.HasRepThreshUl() {
+		qosMon.SetRepThreshUl(qosMonRm.GetRepThreshUl())
+	}
+	if qosMonRm.HasRepThreshRp() {
+		qosMon.SetRepThreshRp(qosMonRm.GetRepThreshRp())
+	}
+	if qosMonRm.HasRepThreshDatRateUl() {
+		qosMon.SetRepThreshDatRateUl(qosMonRm.GetRepThreshDatRateUl())
+	}
+	if qosMonRm.HasRepThreshDatRateDl() {
+		qosMon.SetRepThreshDatRateDl(qosMonRm.GetRepThreshDatRateDl())
+	}
+	if qosMonRm.HasConThreshDl() {
+		qosMon.SetConThreshDl(qosMonRm.GetConThreshDl())
+	}
+	if qosMonRm.HasConThreshUl() {
+		qosMon.SetConThreshUl(qosMonRm.GetConThreshUl())
+	}
+	return qosMon
+}
+
+// transferUsageThresholdRmToUsageThreshold only copies fields that were present in the
+// removal model, preserving optional-field absence.
+func transferUsageThresholdRmToUsageThreshold(usgThresRm *models.UsageThresholdRm) *models.UsageThreshold {
+	usgThres := models.NewUsageThreshold()
+	if usgThresRm.HasDuration() {
+		usgThres.SetDuration(usgThresRm.GetDuration())
+	}
+	if usgThresRm.HasTotalVolume() {
+		usgThres.SetTotalVolume(usgThresRm.GetTotalVolume())
+	}
+	if usgThresRm.HasDownlinkVolume() {
+		usgThres.SetDownlinkVolume(usgThresRm.GetDownlinkVolume())
+	}
+	if usgThresRm.HasUplinkVolume() {
+		usgThres.SetUplinkVolume(usgThresRm.GetUplinkVolume())
+	}
+	return usgThres
 }
 
 func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.MediaComponent {
 	medSubComps := make(map[string]models.MediaSubComponent)
 	for id, medSubCompRm := range medCompRm.GetMedSubComps() {
 		evSubscRm := medSubCompRm.EvSubsc.Get()
-		qosMonRm := evSubscRm.QosMon.Get()
-		qosMon := models.QosMonitoringInformation{
-			RepThreshDl:        qosMonRm.RepThreshDl,
-			RepThreshUl:        qosMonRm.RepThreshUl,
-			RepThreshRp:        qosMonRm.RepThreshRp,
-			RepThreshDatRateUl: qosMonRm.RepThreshDatRateUl.Get(),
-			RepThreshDatRateDl: qosMonRm.RepThreshDatRateDl.Get(),
-			ConThreshDl:        qosMonRm.ConThreshDl.Get(),
-			ConThreshUl:        qosMonRm.ConThreshUl.Get(),
-		}
-		qosMonDatRateRm := evSubscRm.QosMonDatRate.Get()
-		qosMonDatRate := models.QosMonitoringInformation{
-			RepThreshDl:        qosMonDatRateRm.RepThreshDl,
-			RepThreshUl:        qosMonDatRateRm.RepThreshUl,
-			RepThreshRp:        qosMonDatRateRm.RepThreshRp,
-			RepThreshDatRateUl: qosMonDatRateRm.RepThreshDatRateUl.Get(),
-			RepThreshDatRateDl: qosMonDatRateRm.RepThreshDatRateDl.Get(),
-			ConThreshDl:        qosMonDatRateRm.ConThreshDl.Get(),
-			ConThreshUl:        qosMonDatRateRm.ConThreshUl.Get(),
-		}
-		pdvMonRm := evSubscRm.PdvMon.Get()
-		pdvMon := models.QosMonitoringInformation{
-			RepThreshDl:        pdvMonRm.RepThreshDl,
-			RepThreshUl:        pdvMonRm.RepThreshUl,
-			RepThreshRp:        pdvMonRm.RepThreshRp,
-			RepThreshDatRateUl: pdvMonRm.RepThreshDatRateUl.Get(),
-			RepThreshDatRateDl: pdvMonRm.RepThreshDatRateDl.Get(),
-			ConThreshDl:        pdvMonRm.ConThreshDl.Get(),
-			ConThreshUl:        pdvMonRm.ConThreshUl.Get(),
-		}
-		congestMonRm := evSubscRm.CongestMon.Get()
-		congestMon := models.QosMonitoringInformation{
-			RepThreshDl:        congestMonRm.RepThreshDl,
-			RepThreshUl:        congestMonRm.RepThreshUl,
-			RepThreshRp:        congestMonRm.RepThreshRp,
-			RepThreshDatRateUl: congestMonRm.RepThreshDatRateUl.Get(),
-			RepThreshDatRateDl: congestMonRm.RepThreshDatRateDl.Get(),
-			ConThreshDl:        congestMonRm.ConThreshDl.Get(),
-			ConThreshUl:        congestMonRm.ConThreshUl.Get(),
-		}
-		usgThresRm := evSubscRm.UsgThres.Get()
-		usgThres := models.UsageThreshold{
-			Duration:       usgThresRm.Duration.Get(),
-			TotalVolume:    usgThresRm.TotalVolume.Get(),
-			DownlinkVolume: usgThresRm.DownlinkVolume.Get(),
-			UplinkVolume:   usgThresRm.UplinkVolume.Get(),
-		}
+		qosMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMon.Get())
+		qosMonDatRate := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.QosMonDatRate.Get())
+		pdvMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.PdvMon.Get())
+		congestMon := transferQosMonitoringInformationRmToQosMonitoringInformation(evSubscRm.CongestMon.Get())
+		usgThres := transferUsageThresholdRmToUsageThreshold(evSubscRm.UsgThres.Get())
+		evSubsc := models.NewEventsSubscReqData(evSubscRm.GetEvents())
+		evSubsc.SetNotifUri(evSubscRm.GetNotifUri())
+		evSubsc.SetReqQosMonParams(evSubscRm.GetReqQosMonParams())
+		evSubsc.SetQosMon(*qosMon)
+		evSubsc.SetQosMonDatRate(*qosMonDatRate)
+		evSubsc.SetPdvReqMonParams(evSubscRm.GetPdvReqMonParams())
+		evSubsc.SetPdvMon(*pdvMon)
+		evSubsc.SetCongestMon(*congestMon)
+		evSubsc.SetReqAnis(evSubscRm.GetReqAnis())
+		evSubsc.SetUsgThres(*usgThres)
+		evSubsc.SetNotifCorreId(evSubscRm.GetNotifCorreId())
+		evSubsc.SetAvrgWndw(*evSubscRm.AvrgWndw.Get())
 		medSubComps[id] = models.MediaSubComponent{
 			AfSigProtocol:    medSubCompRm.AfSigProtocol,
-			EthfDescs:        medSubCompRm.EthfDescs,
-			FNum:             medSubCompRm.FNum,
-			FDescs:           medSubCompRm.FDescs,
-			AddInfoFlowDescs: medSubCompRm.AddInfoFlowDescs,
+			EthfDescs:        medSubCompRm.GetEthfDescs(),
+			FNum:             medSubCompRm.GetFNum(),
+			FDescs:           medSubCompRm.GetFDescs(),
+			AddInfoFlowDescs: medSubCompRm.GetAddInfoFlowDescs(),
 			FStatus:          medSubCompRm.FStatus,
 			MarBwDl:          medSubCompRm.MarBwDl.Get(),
 			MarBwUl:          medSubCompRm.MarBwUl.Get(),
 			TosTrCl:          medSubCompRm.TosTrCl.Get(),
 			FlowUsage:        medSubCompRm.FlowUsage,
-			EvSubsc: &models.EventsSubscReqData{
-				Events:          evSubscRm.Events,
-				NotifUri:        evSubscRm.NotifUri,
-				ReqQosMonParams: evSubscRm.ReqQosMonParams,
-				QosMon:          &qosMon,
-				QosMonDatRate:   &qosMonDatRate,
-				PdvReqMonParams: evSubscRm.PdvReqMonParams,
-				PdvMon:          &pdvMon,
-				CongestMon:      &congestMon,
-				ReqAnis:         evSubscRm.ReqAnis,
-				UsgThres:        &usgThres,
-				NotifCorreId:    evSubscRm.NotifCorreId,
-				AvrgWndw:        evSubscRm.AvrgWndw.Get(),
-			},
+			EvSubsc:          evSubsc,
 		}
 	}
-	medComp := models.MediaComponent{
-		AfAppId:     medCompRm.AfAppId,
-		AfRoutReq:   transferAfRoutReqRmToAfRoutReq(medCompRm.GetAfRoutReq()),
-		ContVer:     medCompRm.ContVer,
-		Codecs:      medCompRm.Codecs,
-		FStatus:     medCompRm.FStatus,
-		MarBwDl:     openapi.PtrString(medCompRm.GetMarBwDl()),
-		MarBwUl:     openapi.PtrString(medCompRm.GetMarBwUl()),
-		MedCompN:    medCompRm.MedCompN,
-		MedSubComps: &medSubComps,
-		MedType:     medCompRm.MedType,
-		MirBwDl:     openapi.PtrString(medCompRm.GetMirBwDl()),
-		MirBwUl:     openapi.PtrString(medCompRm.GetMirBwUl()),
-		ResPrio:     medCompRm.ResPrio,
+	medComp := models.NewMediaComponent(medCompRm.GetMedCompN())
+	if medCompRm.HasAfAppId() {
+		medComp.SetAfAppId(medCompRm.GetAfAppId())
 	}
-	return &medComp
+	if medCompRm.HasAfRoutReq() {
+		medComp.SetAfRoutReq(transferAfRoutReqRmToAfRoutReq(medCompRm.GetAfRoutReq()))
+	}
+	if medCompRm.HasContVer() {
+		medComp.SetContVer(medCompRm.GetContVer())
+	}
+	medComp.SetCodecs(medCompRm.GetCodecs())
+	if medCompRm.HasFStatus() {
+		medComp.SetFStatus(medCompRm.GetFStatus())
+	}
+	if medCompRm.HasMarBwDl() {
+		medComp.SetMarBwDl(medCompRm.GetMarBwDl())
+	}
+	if medCompRm.HasMarBwUl() {
+		medComp.SetMarBwUl(medCompRm.GetMarBwUl())
+	}
+	medComp.SetMedSubComps(medSubComps)
+	if medCompRm.HasMedType() {
+		medComp.SetMedType(medCompRm.GetMedType())
+	}
+	if medCompRm.HasMirBwDl() {
+		medComp.SetMirBwDl(medCompRm.GetMirBwDl())
+	}
+	if medCompRm.HasMirBwUl() {
+		medComp.SetMirBwUl(medCompRm.GetMirBwUl())
+	}
+	if medCompRm.HasResPrio() {
+		medComp.SetResPrio(medCompRm.GetResPrio())
+	}
+	return medComp
 }
 
 // HandlePostAppSessionsContext - Creates a new Individual Application Session Context resource
@@ -196,7 +219,7 @@ func transferMedCompRmToMedComp(medCompRm *models.MediaComponentRm) *models.Medi
 // Invocation of Multimedia Priority Services (TODO)
 // Support of content versioning (TODO)
 func HandlePostAppSessionsContext(request *httpwrapper.Request) *httpwrapper.Response {
-	logger.PolicyAuthorizationlog.Debugln("handle Create AppSessions")
+	logger.PolicyAuthorizationLog.Debugln("handle Create AppSessions")
 
 	appSessCtx := request.Body.(models.AppSessionContext)
 
@@ -204,7 +227,7 @@ func HandlePostAppSessionsContext(request *httpwrapper.Request) *httpwrapper.Res
 
 	if response != nil {
 		headers := http.Header{
-			"Location": {locationHeader},
+			locationHeaderKey: {locationHeader},
 		}
 		stats.IncrementPcfPolicyAuthorizationStats("create", "application_sessions", "SUCCESS")
 		return httpwrapper.NewResponse(http.StatusCreated, headers, response)
@@ -226,10 +249,10 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 
 	// Initial BDT policy indication(the only one which is not related to session)
 	if ascReqData.Get().GetBdtRefId() != "" {
-		logger.PolicyAuthorizationlog.Infof("handling BDT Policy Indication for BdtRefId: %s", ascReqData.Get().GetBdtRefId())
+		logger.PolicyAuthorizationLog.Infof("handling BDT Policy Indication for BdtRefId: %s", ascReqData.Get().GetBdtRefId())
 		if err := handleBDTPolicyInd(pcfSelf, appSessCtx); err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_REQUEST_PARAMETERS)
-			logger.PolicyAuthorizationlog.Errorf("BDT Policy Indication failed: %v", err)
+			logger.PolicyAuthorizationLog.Errorf("BDT Policy Indication failed: %v", err)
 			return nil, "", problemDetail
 		}
 		appSessID := fmt.Sprintf("BdtRefId-%s", ascReqData.Get().GetBdtRefId())
@@ -239,16 +262,16 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		}
 		pcfSelf.AppSessionPool.Store(appSessID, &data)
 		locationHeader := util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSessID)
-		logger.PolicyAuthorizationlog.Infof("app Session Id[%s] Create", appSessID)
+		logger.PolicyAuthorizationLog.Infof("app Session Id[%s] Create", appSessID)
 		return appSessCtx, locationHeader, nil
 	}
 	if ascReqData.Get().GetUeIpv4() == "" && ascReqData.Get().GetUeIpv6() == "" && ascReqData.Get().GetUeMac() == "" {
-		logger.PolicyAuthorizationlog.Errorln("UE address identifiers are all empty (IPv4/IPv6/MAC)")
+		logger.PolicyAuthorizationLog.Errorln("UE address identifiers are all empty (IPv4/IPv6/MAC)")
 		problemDetail := util.GetProblemDetail("UE address identifiers are all empty (IPv4/IPv6/MAC)", util.ERROR_REQUEST_PARAMETERS)
 		return nil, "", problemDetail
 	}
 	if ascReqData.Get().AfRoutReq != nil && ascReqData.Get().GetDnn() == "" {
-		logger.PolicyAuthorizationlog.Errorln("DNN missing when AF Routing Requirement is provided")
+		logger.PolicyAuthorizationLog.Errorln("DNN missing when AF Routing Requirement is provided")
 		problemDetail := util.GetProblemDetail("DNN shall be present", util.ERROR_REQUEST_PARAMETERS)
 		return nil, "", problemDetail
 	}
@@ -260,14 +283,22 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	} else {
 		smPolicy = tempSmPolicy
 	}
-	logger.PolicyAuthorizationlog.Infof("session Binding Success - UeIpv4[%s], UeIpv6[%s], UeMac[%s]",
+	logger.PolicyAuthorizationLog.Infof("session Binding Success - UeIpv4[%s], UeIpv6[%s], UeMac[%s]",
 		ascReqData.Get().GetUeIpv4(), ascReqData.Get().GetUeIpv6(), ascReqData.Get().GetUeMac())
+
+	// See the PolicyMu contract. Taken once the session is bound, held across the whole mutation
+	// sequence — which installs PCC rules, QoS data and charging data into this session's stored
+	// decision — and released before the notification, which is a blocking POST to the SMF. The
+	// deferred OnceFunc covers the early returns below and does not undo the explicit release.
+	smPolicy.PolicyMu.Lock()
+	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
+	defer unlockPolicy()
 	ue := smPolicy.PcfUe
 	updateSMpolicy := false
 
 	var requestSuppFeat *pcfContext.SupportedFeature
 	if tempRequestSuppFeat, err := pcfContext.NewSupportedFeature(ascReqData.Get().SuppFeat); err != nil {
-		logger.PolicyAuthorizationlog.Errorln(err.Error())
+		logger.PolicyAuthorizationLog.Errorln(err.Error())
 	} else {
 		requestSuppFeat = tempRequestSuppFeat
 	}
@@ -275,39 +306,41 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	pcfSuppFeats := pcfSelf.PcfSuppFeats[models.SERVICENAME_NPCF_POLICYAUTHORIZATION]
 	request, err := (&pcfSuppFeats).NegotiateWith(requestSuppFeat)
 	if err != nil {
-		logger.PolicyAuthorizationlog.Errorln(err.Error())
+		logger.PolicyAuthorizationLog.Errorln(err.Error())
 	}
 	nSuppFeat := request.String()
 	// InfluenceOnTrafficRouting = 1 in 29514 &  Traffic Steering Control support = 1 in 29512
 	traffRoutSupp := util.CheckSuppFeat(nSuppFeat, 1) && util.CheckSuppFeat(smPolicy.PolicyDecision.GetSuppFeat(), 1)
 	relatedPccRuleIds := make(map[string]string)
-	logger.PolicyAuthorizationlog.Infof("negotiated Supported Feature: %s", nSuppFeat)
-	logger.PolicyAuthorizationlog.Infof("traffic Routing Supported: %t", traffRoutSupp)
+	logger.PolicyAuthorizationLog.Infof("negotiated Supported Feature: %s", nSuppFeat)
+	logger.PolicyAuthorizationLog.Infof("traffic Routing Supported: %t", traffRoutSupp)
 
-	if ascReqData.Get().MedComponents != nil {
+	if ascReqData.Get().HasMedComponents() {
 		// Handle Pcc rules
 		var arp int32 = 1
 		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
-		logger.PolicyAuthorizationlog.Infof("processing %d MediaComponents", len(ascReqData.Get().GetMedComponents()))
+		logger.PolicyAuthorizationLog.Infof("processing %d MediaComponents", len(ascReqData.Get().GetMedComponents()))
 		for _, medComp := range ascReqData.Get().GetMedComponents() {
 			var pccRule *models.PccRule
 			var appID string
 			var routeReq *models.AfRoutingRequirement
 			// TODO: use specific algorithm instead of default, details in subsclause 7.3.3 of TS 29513
 			var var5qi int32 = 9
-			if medComp.GetMedType() != "" {
-				var5qi = util.MediaTypeTo5qiMap[medComp.GetMedType()]
+			// Checked lookup: an unmapped media type must keep the default above rather than
+			// becoming a 5QI of 0, which is not an assigned value.
+			if mapped, ok := util.MediaTypeTo5qiMap[medComp.GetMedType()]; ok {
+				var5qi = mapped
 			}
-			logger.PolicyAuthorizationlog.Infof("processing Media Component[%d]", medComp.GetMedCompN())
-			if medComp.MedSubComps != nil {
-				logger.PolicyAuthorizationlog.Infof("handling Media Component [%d] with %d sub-components", medComp.MedCompN, len(medComp.GetMedSubComps()))
+			logger.PolicyAuthorizationLog.Infof("processing Media Component[%d]", medComp.GetMedCompN())
+			if medComp.HasMedSubComps() {
+				logger.PolicyAuthorizationLog.Infof("handling Media Component [%d] with %d sub-components", medComp.GetMedCompN(), len(medComp.GetMedSubComps()))
 				var allFlowInfos []models.FlowInformation
 				var medSubCompsList []models.MediaSubComponent
 				for _, medSubComp := range medComp.GetMedSubComps() {
-					logger.PolicyAuthorizationlog.Debugf("extracting FlowInfos for FNum [%d]", medSubComp.GetFNum())
+					logger.PolicyAuthorizationLog.Debugf("extracting FlowInfos for FNum [%d]", medSubComp.GetFNum())
 
 					if flowInfos, err := getFlowInfos(&medSubComp); err != nil {
-						logger.PolicyAuthorizationlog.Errorf("failed to get FlowInfos for FNum [%d]: %v", medSubComp.GetFNum(), err)
+						logger.PolicyAuthorizationLog.Errorf("failed to get FlowInfos for FNum [%d]: %v", medSubComp.GetFNum(), err)
 						problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 						return nil, "", problemDetail
 					} else {
@@ -321,33 +354,33 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 					pccRule = tempPccRule
 				}
 				for _, medSubComp := range medSubCompsList {
-					key := fmt.Sprintf("%d-%d", medComp.MedCompN, medSubComp.FNum)
+					key := fmt.Sprintf("%d-%d", medComp.GetMedCompN(), medSubComp.GetFNum())
 					relatedPccRuleIds[key] = pccRule.PccRuleId
-					logger.PolicyAuthorizationlog.Debugf("mapped PCC Rule ID [%s] to MediaSubComp Key [%s]", pccRule.GetPccRuleId(), key)
+					logger.PolicyAuthorizationLog.Debugf("mapped PCC Rule ID [%s] to MediaSubComp Key [%s]", pccRule.GetPccRuleId(), key)
 				}
 				updateSMpolicy = true
-				maxPrecedence = getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
+				maxPrecedence = getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules())
 				continue
 			} else if medComp.GetAfAppId() != "" {
 				appID = medComp.GetAfAppId()
 				routeReq = medComp.AfRoutReq
-				logger.PolicyAuthorizationlog.Debugf("using AF App ID [%s] and RouteReq [%v] from Media Component [%d]", appID, routeReq, medComp.GetMedCompN())
+				logger.PolicyAuthorizationLog.Debugf("using AF App ID [%s] and RouteReq [%v] from Media Component [%d]", appID, routeReq, medComp.GetMedCompN())
 			} else if ascReqData.Get().GetAfAppId() != "" {
 				appID = ascReqData.Get().GetAfAppId()
 				routeReq = ascReqData.Get().AfRoutReq
-				logger.PolicyAuthorizationlog.Debugf("using AF App ID [%s] and RouteReq [%v] from AppSessionContext", appID, routeReq)
+				logger.PolicyAuthorizationLog.Debugf("using AF App ID [%s] and RouteReq [%v] from AppSessionContext", appID, routeReq)
 			} else {
-				logger.PolicyAuthorizationlog.Warnf("media Component [%d] lacks both sub-components and AfAppId", medComp.GetMedCompN())
+				logger.PolicyAuthorizationLog.Warnf("media Component [%d] lacks both sub-components and AfAppId", medComp.GetMedCompN())
 				problemDetail := util.GetProblemDetail("Media Component needs flows of subComp or afAppId",
 					util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 				return nil, "", problemDetail
 			}
 			// Find pccRule by AfAppId, otherwise create a new pcc rule
-			logger.PolicyAuthorizationlog.Debugf("AfAppId: %s", appID)
-			_, existingPccRule, found := util.GetPccRuleByAfAppId(smPolicy.PolicyDecision.PccRules, appID)
+			logger.PolicyAuthorizationLog.Debugf("AfAppId: %s", appID)
+			_, existingPccRule, found := util.GetPccRuleByAfAppId(smPolicy.PolicyDecision.GetPccRules(), appID)
 			if !found {
-				logger.PolicyAuthorizationlog.Infof("no existing PCC Rule found for AppID: %s, creating a new one", appID)
-				maxExisting := getMaxPccRuleIdNum(smPolicy.PolicyDecision.PccRules)
+				logger.PolicyAuthorizationLog.Infof("no existing PCC Rule found for AppID: %s, creating a new one", appID)
+				maxExisting := getMaxPccRuleIdNum(smPolicy.PolicyDecision.GetPccRules())
 				if smPolicy.PccRuleIdGenarator <= maxExisting {
 					smPolicy.PccRuleIdGenarator = maxExisting + 1
 				}
@@ -356,72 +389,77 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 				// Set QoS Data
 				// TODO: use real ARP
 				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, arp)
-				logger.PolicyAuthorizationlog.Debugf("created QoS Data with QosID: %s, 5QI: %d, ARP: %d", qosData.GetQosId(), qosData.GetVar5qi(), qosData.Arp.GetPriorityLevel())
+				logger.PolicyAuthorizationLog.Debugf("created QoS Data with QosID: %s, 5QI: %d, ARP: %d", qosData.GetQosId(), qosData.GetVar5qi(), qosData.Arp.GetPriorityLevel())
 
-				if var5qi <= 4 {
+				if pcfContext.IsStandardisedGbr5QI(var5qi) {
 					// update QoS Data according to request BitRate
 					var ul, dl bool
 					qosData, ul, dl = updateQosInMedComp(qosData, &medComp)
-					logger.PolicyAuthorizationlog.Debugf("updated QoS Bitrate: QosID: %s, UL changed: %v, DL changed: %v", qosData.GetQosId(), ul, dl)
+					logger.PolicyAuthorizationLog.Debugf("updated QoS Bitrate: QosID: %s, UL changed: %v, DL changed: %v", qosData.GetQosId(), ul, dl)
 
 					if problemDetails := modifyRemainBitRate(smPolicy, &qosData, ul, dl); problemDetails != nil {
-						logger.PolicyAuthorizationlog.Errorf("failed to modify remaining bitrate: %v", problemDetails)
+						logger.PolicyAuthorizationLog.Errorf("failed to modify remaining bitrate: %v", problemDetails)
 						return nil, "", problemDetails
 					}
 				}
 				util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, nil, &qosData, nil, nil)
-				logger.PolicyAuthorizationlog.Debugf("set PCC Rule Related Data for RuleID: %s", pccRule.GetPccRuleId())
+				logger.PolicyAuthorizationLog.Debugf("set PCC Rule Related Data for RuleID: %s", pccRule.GetPccRuleId())
 
 				smPolicy.PccRuleIdGenarator++
 				maxPrecedence++
-				logger.PolicyAuthorizationlog.Debugf("new PCC Rule created: RuleID: %s, AppID: %s, QosID: %s", pccRule.GetPccRuleId(), appID, qosData.GetQosId())
+				logger.PolicyAuthorizationLog.Debugf("new PCC Rule created: RuleID: %s, AppID: %s, QosID: %s", pccRule.GetPccRuleId(), appID, qosData.GetQosId())
 			} else {
-				pccRule = &existingPccRule
-				logger.PolicyAuthorizationlog.Debugf("found existing PCC Rule for AppID: %s, RuleID: %s", appID, pccRule.GetPccRuleId())
+				pccRule = existingPccRule
+				logger.PolicyAuthorizationLog.Debugf("found existing PCC Rule for AppID: %s, RuleID: %s", appID, pccRule.GetPccRuleId())
 				// update pccRule's qos
-				for _, qosID := range pccRule.RefQosData {
-					if smPolicy.PolicyDecision.QosDecs != nil {
-						if qosData, ok := (*smPolicy.PolicyDecision.QosDecs)[qosID]; ok {
-							logger.PolicyAuthorizationlog.Debugf("evaluating existing QoS Data for update: QosID: %s, Var5QI: %d", qosData.GetQosId(), qosData.GetVar5qi())
-							if qosData.GetVar5qi() == var5qi && qosData.GetVar5qi() <= 4 {
-								var ul, dl bool
-								qosData, ul, dl = updateQosInMedComp((*smPolicy.PolicyDecision.QosDecs)[qosID], &medComp)
-								logger.PolicyAuthorizationlog.Infof("QoS Update check passed: QosID: %s, UL changed: %v, DL changed: %v", qosData.GetQosId(), ul, dl)
-								if problemDetails := modifyRemainBitRate(smPolicy, &qosData, ul, dl); problemDetails != nil {
-									logger.PolicyAuthorizationlog.Errorf("failed to modify remaining bitrate during QoS update: %v", problemDetails)
-									return nil, "", problemDetails
-								}
-								(*smPolicy.PolicyDecision.QosDecs)[qosData.GetQosId()] = qosData
-								logger.PolicyAuthorizationlog.Debugf("QoS Data updated: QosID: %s", qosData.GetQosId())
-							}
-						}
-					} else {
-						logger.PolicyAuthorizationlog.Errorf("smPolicy.PolicyDecision.QosDecs is nil")
+				for _, qosID := range pccRule.GetRefQosData() {
+					if !smPolicy.PolicyDecision.HasQosDecs() {
+						logger.PolicyAuthorizationLog.Errorf("smPolicy.PolicyDecision.QosDecs is nil")
 						problemDetail := util.GetProblemDetail("smPolicy.PolicyDecision.QosDecs is nil", util.PDU_SESSION_NOT_AVAILABLE)
 						return nil, "", problemDetail
 					}
+					qosDecs := smPolicy.PolicyDecision.GetQosDecs()
+					qosData, ok := qosDecs[qosID]
+					if !ok {
+						continue
+					}
+					logger.PolicyAuthorizationLog.Debugf("evaluating existing QoS Data for update: QosID: %s, Var5QI: %d", qosData.GetQosId(), qosData.GetVar5qi())
+					if qosData.GetVar5qi() != var5qi || !pcfContext.IsStandardisedGbr5QI(var5qi) {
+						continue
+					}
+
+					updatedQos, ul, dl := updateQosInMedComp(*qosData, &medComp)
+					qosData = &updatedQos
+					logger.PolicyAuthorizationLog.Infof("QoS Update check passed: QosID: %s, UL changed: %v, DL changed: %v", qosData.GetQosId(), ul, dl)
+					if problemDetails := modifyRemainBitRate(smPolicy, qosData, ul, dl); problemDetails != nil {
+						logger.PolicyAuthorizationLog.Errorf("failed to modify remaining bitrate during QoS update: %v", problemDetails)
+						return nil, "", problemDetails
+					}
+					qosDecs[qosData.GetQosId()] = qosData
+					logger.PolicyAuthorizationLog.Debugf("QoS Data updated: QosID: %s", qosData.GetQosId())
 				}
 			}
 			// Initial provisioning of traffic routing information
 			if traffRoutSupp {
 				pccRule = provisioningOfTrafficRoutingInfo(smPolicy, appID, routeReq, medComp.GetFStatus())
 			}
-			key := fmt.Sprintf("%d", medComp.MedCompN)
-			relatedPccRuleIds[key] = pccRule.PccRuleId
+			key := fmt.Sprintf("%d", medComp.GetMedCompN())
+			relatedPccRuleIds[key] = pccRule.GetPccRuleId()
 			updateSMpolicy = true
 		}
 	} else if ascReqData.Get().GetAfAppId() != "" {
 		// Initial provisioning of traffic routing information
-		if ascReqData.Get().AfRoutReq != nil && traffRoutSupp {
-			logger.PolicyAuthorizationlog.Infof("af influence on Traffic Routing - AppId[%s]", ascReqData.Get().GetAfAppId())
-			pccRule := provisioningOfTrafficRoutingInfo(smPolicy, ascReqData.Get().GetAfAppId(), ascReqData.Get().AfRoutReq, "")
-			key := fmt.Sprintf("appID-%s", ascReqData.Get().GetAfAppId())
-			relatedPccRuleIds[key] = pccRule.PccRuleId
-			updateSMpolicy = true
-		} else {
+		req := ascReqData.Get()
+		if !req.HasAfRoutReq() || !traffRoutSupp {
 			problemDetail := util.GetProblemDetail("Traffic routing not supported", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 			return nil, "", problemDetail
 		}
+		afAppID := req.GetAfAppId()
+		logger.PolicyAuthorizationLog.Infof("af influence on Traffic Routing - AppId[%s]", afAppID)
+		pccRule := provisioningOfTrafficRoutingInfo(smPolicy, afAppID, req.AfRoutReq, "")
+		key := fmt.Sprintf("appID-%s", afAppID)
+		relatedPccRuleIds[key] = pccRule.GetPccRuleId()
+		updateSMpolicy = true
 	} else {
 		problemDetail := util.GetProblemDetail("AF Request need AfAppId or Media Component to match Service Data Flow",
 			util.ERROR_REQUEST_PARAMETERS)
@@ -430,18 +468,18 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 
 	// Event Subscription
 	eventSubs := make(map[models.AfEventPcf]models.AfNotifMethod)
-	if ascReqData.Get().EvSubsc != nil {
+	if ascReqData.Get().HasEvSubsc() {
 		for _, subs := range ascReqData.Get().GetEvSubsc().Events {
 			if subs.GetNotifMethod() == "" {
 				// default value "EVENT_DETECTION"
-				subs.NotifMethod = models.AFNOTIFMETHOD_EVENT_DETECTION.Ptr()
-				logger.PolicyAuthorizationlog.Infof("af Event [%v] missing NotifMethod, set default [%v]",
+				subs.SetNotifMethod(models.AFNOTIFMETHOD_EVENT_DETECTION)
+				logger.PolicyAuthorizationLog.Infof("af Event [%v] missing NotifMethod, set default [%v]",
 					subs.Event, subs.NotifMethod)
 			}
-			eventSubs[subs.GetEvent()] = *subs.NotifMethod
-			logger.PolicyAuthorizationlog.Infof("subscribed AF Event [%v] with NotifMethod [%v]", subs.Event, subs.NotifMethod)
+			eventSubs[subs.GetEvent()] = subs.GetNotifMethod()
+			logger.PolicyAuthorizationLog.Infof("subscribed AF Event [%v] with NotifMethod [%v]", subs.GetEvent(), subs.GetNotifMethod())
 			var trig models.PolicyControlRequestTrigger
-			switch subs.Event {
+			switch subs.GetEvent() {
 			case models.AFEVENTPCF_ACCESS_TYPE_CHANGE:
 				trig = models.POLICYCONTROLREQUESTTRIGGER_AC_TY_CH
 			// case models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION:
@@ -452,14 +490,19 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			case models.AFEVENTPCF_QOS_NOTIF:
 				// Subscriptions to Service Data Flow QoS notification control
 				for _, pccRuleID := range relatedPccRuleIds {
-					pccRule := smPolicy.PolicyDecision.PccRules[pccRuleID]
-					for _, qosID := range pccRule.RefQosData {
-						if smPolicy.PolicyDecision.QosDecs != nil {
-							if qosData, ok := (*smPolicy.PolicyDecision.QosDecs)[qosID]; ok {
-								qosData.Qnc = openapi.PtrBool(true)
-								(*smPolicy.PolicyDecision.QosDecs)[qosID] = qosData
+					pccRule := smPolicy.PolicyDecision.GetPccRules()[pccRuleID]
+					for _, qosID := range pccRule.GetRefQosData() {
+						if smPolicy.PolicyDecision.GetQosDecs() != nil {
+							if qosData, ok := smPolicy.PolicyDecision.GetQosDecs()[qosID]; ok {
+								// The SMF only learns of notification control from the decision it is sent,
+								// and the trigger below may already be installed.
+								if !qosData.GetQnc() {
+									qosData.SetQnc(true)
+									smPolicy.PolicyDecision.GetQosDecs()[qosID] = qosData
+									updateSMpolicy = true
+								}
 							} else {
-								logger.PolicyAuthorizationlog.Warnf("  QoS Data reference [%s] not found in PolicyDecision", qosID)
+								logger.PolicyAuthorizationLog.Warnf("  QoS Data reference [%s] not found in PolicyDecision", qosID)
 							}
 						}
 					}
@@ -471,7 +514,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			case models.AFEVENTPCF_USAGE_REPORT:
 				trig = models.POLICYCONTROLREQUESTTRIGGER_US_RE
 			default:
-				logger.PolicyAuthorizationlog.Warnf("af Event [%v] is unknown, skipping", subs.Event)
+				logger.PolicyAuthorizationLog.Warnf("af Event [%v] is unknown, skipping", subs.GetEvent())
 				continue
 			}
 
@@ -480,32 +523,32 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 				smPolicy.PolicyDecision.PolicyCtrlReqTriggers = append(smPolicy.PolicyDecision.PolicyCtrlReqTriggers, trig)
 				updateSMpolicy = true
 			} else {
-				logger.PolicyAuthorizationlog.Infof("trigger [%v] already exists, skipping add", trig)
+				logger.PolicyAuthorizationLog.Infof("trigger [%v] already exists, skipping add", trig)
 			}
 		}
 	} else {
-		logger.PolicyAuthorizationlog.Infof("no AF Event Subscriptions present in request")
+		logger.PolicyAuthorizationLog.Infof("no AF Event Subscriptions present in request")
 	}
 
 	// Initial provisioning of sponsored connectivity information
 	if ascReqData.Get().GetAspId() != "" && ascReqData.Get().GetSponId() != "" {
 		// SponsoredConnectivity = 2 in 29514 &  SponsoredConnectivity support = 12 in 29512
-		logger.PolicyAuthorizationlog.Infof("sponsored Connectivity Requested: AspId=%s, SponId=%s", ascReqData.Get().GetAspId(), ascReqData.Get().GetSponId())
+		logger.PolicyAuthorizationLog.Infof("sponsored Connectivity Requested: AspId=%s, SponId=%s", ascReqData.Get().GetAspId(), ascReqData.Get().GetSponId())
 		supp := util.CheckSuppFeat(nSuppFeat, 2) && util.CheckSuppFeat(smPolicy.PolicyDecision.GetSuppFeat(), 12)
 		if !supp {
 			problemDetail := util.GetProblemDetail("Sponsored Connectivity not supported", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-			logger.PolicyAuthorizationlog.Errorln("sponsored Connectivity not supported by UE or Policy Decision")
+			logger.PolicyAuthorizationLog.Errorln("sponsored Connectivity not supported by UE or Policy Decision")
 			return nil, "", problemDetail
 		}
 		umID := util.GetUmId(ascReqData.Get().GetAspId(), ascReqData.Get().GetSponId())
 		var umData *models.UsageMonitoringData
 		var threshold *models.UsageThreshold
-		if ascReqData.Get().EvSubsc != nil {
+		if ascReqData.Get().HasEvSubsc() {
 			threshold = ascReqData.Get().GetEvSubsc().UsgThres
 		}
 		if tempUmData, err := extractUmData(umID, eventSubs, threshold); err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-			logger.PolicyAuthorizationlog.Errorf("error extracting UsageMonitoringData: %v", err)
+			logger.PolicyAuthorizationLog.Errorf("error extracting UsageMonitoringData: %v", err)
 			return nil, "", problemDetail
 		} else {
 			umData = tempUmData
@@ -513,32 +556,31 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 		if err := handleSponsoredConnectivityInformation(smPolicy, relatedPccRuleIds, ascReqData.Get().GetAspId(),
 			ascReqData.Get().GetSponId(), ascReqData.Get().GetSponStatus(), umData, &updateSMpolicy); err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-			logger.PolicyAuthorizationlog.Errorf("failed to handle Sponsored Connectivity: %v", err)
+			logger.PolicyAuthorizationLog.Errorf("failed to handle Sponsored Connectivity: %v", err)
 			return nil, "", problemDetail
 		}
 	}
 
 	// Allocate App Session Id
 	appSessID := ue.AllocUeAppSessionId(pcfSelf)
-	ascRespData := models.AppSessionContextRespData{
-		SuppFeat: openapi.PtrString(nSuppFeat),
-	}
+	ascRespData := models.AppSessionContextRespData{}
+	ascRespData.SetSuppFeat(nSuppFeat)
 	appSessCtx.SetAscRespData(ascRespData)
 	// Associate App Session to SMPolicy
-	smPolicy.AppSessions[appSessID] = true
+	smPolicy.AddAppSession(appSessID)
 	data := pcfContext.AppSessionData{
 		AppSessionId:      appSessID,
 		AppSessionContext: appSessCtx,
 		SmPolicyData:      smPolicy,
 	}
-	logger.PolicyAuthorizationlog.Infof("created/updated AppSession with ID [%s]", appSessID)
-	logger.PolicyAuthorizationlog.Debugf("appSession Context: %+v", appSessCtx)
-	logger.PolicyAuthorizationlog.Debugf("sm Policy associated with AppSession [%s]: %+v", appSessID, smPolicy)
+	logger.PolicyAuthorizationLog.Infof("created/updated AppSession with ID [%s]", appSessID)
+	logger.PolicyAuthorizationLog.Debugf("appSession Context: %+v", appSessCtx)
+	logger.PolicyAuthorizationLog.Debugf("sm Policy associated with AppSession [%s]: %+v", appSessID, smPolicy)
 	if len(relatedPccRuleIds) > 0 {
 		data.RelatedPccRuleIds = relatedPccRuleIds
 		data.PccRuleIdMapToCompId = reverseStringMap(relatedPccRuleIds)
-		logger.PolicyAuthorizationlog.Debugw("relatedPccRuleIds", "value", relatedPccRuleIds)
-		logger.PolicyAuthorizationlog.Debugw("PccRuleIdMapToCompId", "value", data.PccRuleIdMapToCompId)
+		logger.PolicyAuthorizationLog.Debugw("relatedPccRuleIds", "value", relatedPccRuleIds)
+		logger.PolicyAuthorizationLog.Debugw("PccRuleIdMapToCompId", "value", data.PccRuleIdMapToCompId)
 	}
 
 	evsNotif := models.EventsNotification{}
@@ -546,7 +588,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	if len(eventSubs) > 0 {
 		data.Events = eventSubs
 		data.EventUri = ascReqData.Get().EvSubsc.GetNotifUri()
-		logger.PolicyAuthorizationlog.Debugf("registered Evt Sub for App Session ID: %s-NotifUri:[%s]", appSessID, data.EventUri)
+		logger.PolicyAuthorizationLog.Debugf("registered Evt Sub for App Session ID: %s-NotifUri:[%s]", appSessID, data.EventUri)
 		if _, exist := eventSubs[models.AFEVENTPCF_PLMN_CHG]; exist {
 			afNotif := models.AfEventNotification{
 				Event: models.AFEVENTPCF_PLMN_CHG,
@@ -555,7 +597,7 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			plmnID := smPolicy.PolicyContext.ServingNetwork
 			if plmnID != nil {
 				evsNotif.PlmnId = models.NewPlmnIdNid(plmnID.Mcc, plmnID.Mnc)
-				logger.PolicyAuthorizationlog.Debugf("PLMN ID set in Event Notification: %s-%s", plmnID.Mcc, plmnID.Mnc)
+				logger.PolicyAuthorizationLog.Debugf("PLMN ID set in Event Notification: %s-%s", plmnID.Mcc, plmnID.Mnc)
 			}
 		}
 		if _, exist := eventSubs[models.AFEVENTPCF_ACCESS_TYPE_CHANGE]; exist {
@@ -566,32 +608,45 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			evsNotif.AccessType = smPolicy.PolicyContext.AccessType
 			evsNotif.RatType = smPolicy.PolicyContext.RatType
 		}
-		logger.PolicyAuthorizationlog.Debugf("AccessType and RatType set for ACCESS_TYPE_CHANGE")
+		logger.PolicyAuthorizationLog.Debugf("AccessType and RatType set for ACCESS_TYPE_CHANGE")
 	}
 	if evsNotif.EvNotifs == nil {
 		appSessCtx.EvsNotif = nil
-		logger.PolicyAuthorizationlog.Debugln("no event notifications to include in App Session Context")
+		logger.PolicyAuthorizationLog.Debugln("no event notifications to include in App Session Context")
 	} else {
 		appSessCtx.SetEvsNotif(evsNotif)
 	}
 	pcfSelf.AppSessionPool.Store(appSessID, &data)
 	locationHeader := util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSessID)
-	logger.PolicyAuthorizationlog.Infof("app session Id[%s] Create", appSessID)
+	logger.PolicyAuthorizationLog.Infof("app session Id[%s] Create", appSessID)
 
 	// Send Notification to SMF
 	if updateSMpolicy {
+		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
+		// released. buildRelatedSmPolicyDecision hands back the stored decision itself when there
+		// is nothing to filter, and otherwise carries the containers it does not rebuild over by
+		// reference, so cloning its result is what makes either outcome safe to publish.
 		filteredDecision := buildRelatedSmPolicyDecision(smPolicy.PolicyDecision, relatedPccRuleIds)
+		notified := snapshotForNotification(filteredDecision)
 		smPolicyID := fmt.Sprintf("%s-%d", ue.Supi, smPolicy.PolicyContext.PduSessionId)
-		notification := models.SmPolicyNotification{
-			ResourceUri:      openapi.PtrString(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
-			SmPolicyDecision: filteredDecision,
+		notification := models.NewSmPolicyNotification()
+		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
+		if notified != nil {
+			notification.SetSmPolicyDecision(*notified)
 		}
-		logger.PolicyAuthorizationlog.Debugw("smPolicyDecision data", "decision", filteredDecision)
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(smPolicy.PolicyContext.NotificationUri, &notification)
+		logger.PolicyAuthorizationLog.Debugw("smPolicyDecision data", "decision", notified)
+		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+		unlockPolicy()
+
+		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
 	}
 	return appSessCtx, locationHeader, nil
 }
 
+// Called only from postAppSessCtxProcedure and ModAppSessionContextProcedure, both of which
+// hold PolicyMu across the call. This writes the session's stored decision and must not take
+// the lock itself: sync.RWMutex is not reentrant, so acquiring it here would wedge the
+// session for good.
 func handleCombinedMediaSubComponents(
 	smPolicy *pcfContext.UeSmPolicyData,
 	medComp *models.MediaComponent,
@@ -602,24 +657,24 @@ func handleCombinedMediaSubComponents(
 	/* //Below section used for debug purpose
 	// Print all existing PCC Rule IDs before creating new ones
 	for id, rule := range smPolicy.PolicyDecision.PccRules {
-		logger.PolicyAuthorizationlog.Debugf("existing PCC Rule ID: [%s]", id)
+		logger.PolicyAuthorizationLog.Debugf("existing PCC Rule ID: [%s]", id)
 
 		// Print FlowDescriptions so you can identify IMS vs Internet
 		for _, fi := range rule.FlowInfos {
-			logger.PolicyAuthorizationlog.Debugf("flowDescription: %s", fi.GetFlowDescription())
+			logger.PolicyAuthorizationLog.Debugf("flowDescription: %s", fi.GetFlowDescription())
 		}
 
 		// Print Qos IDs linked to this PCC Rule
 		if len(rule.RefQosData) > 0 {
 			if smPolicy.PolicyDecision.QosDecs == nil {
-				logger.PolicyAuthorizationlog.Warnf("  QosDecs is nil; cannot resolve RefQosData for PCC Rule [%s]", id)
+				logger.PolicyAuthorizationLog.Warnf("  QosDecs is nil; cannot resolve RefQosData for PCC Rule [%s]", id)
 			} else {
 				for _, qosRef := range rule.RefQosData {
 					qosData, ok := (*smPolicy.PolicyDecision.QosDecs)[qosRef]
 					if ok {
-						logger.PolicyAuthorizationlog.Debugf("  QosData ID: [%s]", qosData.GetQosId())
+						logger.PolicyAuthorizationLog.Debugf("  QosData ID: [%s]", qosData.GetQosId())
 					} else {
-						logger.PolicyAuthorizationlog.Warnf("  QosData reference [%s] not found", qosRef)
+						logger.PolicyAuthorizationLog.Warnf("  QosData reference [%s] not found", qosRef)
 					}
 				}
 			}
@@ -634,35 +689,35 @@ func handleCombinedMediaSubComponents(
 	// Step 2: If no existing PCC Rule found, create a new one
 	// ----------------------------------------------------------------
 	if !found {
-		logger.PolicyAuthorizationlog.Infof("no existing PCC Rule found for combined FlowInfos. Creating new PCC Rule.")
+		logger.PolicyAuthorizationLog.Infof("no existing PCC Rule found for combined FlowInfos. Creating new PCC Rule.")
 		// Ensure PCC Rule ID generator is ahead of any existing PCC Rule ID
 		maxExisting := getMaxPccRuleIdNum(smPolicy.PolicyDecision.PccRules)
 		if smPolicy.PccRuleIdGenarator <= maxExisting {
 			smPolicy.PccRuleIdGenarator = maxExisting + 1
 		}
 		// Determine max precedence among existing PCC Rules
-		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
+		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules())
 		// Create new PCC Rule (TS 29.214: QoS and PCC Rule handling)
 		pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, maxPrecedence+1, nil, "")
-		logger.PolicyAuthorizationlog.Infof("created new PCC Rule ID [%s]", pccRule.GetPccRuleId())
+		logger.PolicyAuthorizationLog.Infof("created new PCC Rule ID [%s]", pccRule.GetPccRuleId())
 		qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, 8)
 		qosData.Arp.SetPreemptCap(models.PREEMPTIONCAPABILITY_MAY_PREEMPT)
 		qosData.Arp.SetPreemptVuln(models.PREEMPTIONVULNERABILITY_NOT_PREEMPTABLE)
-		logger.PolicyAuthorizationlog.Infof("created QosData ID [%s] (5QI=%d)", qosData.GetQosId(), var5qi)
+		logger.PolicyAuthorizationLog.Infof("created QosData ID [%s] (5QI=%d)", qosData.GetQosId(), var5qi)
 
-		// If var5qi <= 4 (GBR flows), update QoS according to MediaSubComponents
-		if var5qi <= 4 {
-			var finalUL, finalDL bool
+		// For a GBR flow, update QoS according to MediaSubComponents
+		if pcfContext.IsStandardisedGbr5QI(var5qi) {
+			var anyUL, anyDL bool
 			for _, medSubComp := range medSubComps {
 				if medSubComp.GetFStatus() == models.FLOWSTATUS_REMOVED {
 					continue
 				}
 				var ul, dl bool
 				qosData, ul, dl = updateQosInMedSubComp(&qosData, medComp, &medSubComp)
-				finalUL = finalUL || ul
-				finalDL = finalDL || dl
+				anyUL = anyUL || ul
+				anyDL = anyDL || dl
 			}
-			if problemDetails := modifyRemainBitRate(smPolicy, &qosData, finalUL, finalDL); problemDetails != nil {
+			if problemDetails := modifyRemainBitRate(smPolicy, &qosData, anyUL, anyDL); problemDetails != nil {
 				return nil, problemDetails
 			}
 		}
@@ -670,11 +725,11 @@ func handleCombinedMediaSubComponents(
 		// Assign Packet Filter IDs to FlowInfos and map them to PCC Rule
 		for i := range flowInfos {
 			flowInfos[i].SetPackFiltId(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
-			smPolicy.PackFiltMapToPccRuleId[flowInfos[i].GetPackFiltId()] = pccRule.PccRuleId
-			logger.PolicyAuthorizationlog.Debugf("assigned PackFiltId [%s] to PCC Rule ID [%s]", flowInfos[i].GetPackFiltId(), pccRule.GetPccRuleId())
+			smPolicy.PackFiltMapToPccRuleId[flowInfos[i].GetPackFiltId()] = pccRule.GetPccRuleId()
+			logger.PolicyAuthorizationLog.Debugf("assigned PackFiltId [%s] to PCC Rule ID [%s]", flowInfos[i].GetPackFiltId(), pccRule.GetPccRuleId())
 			smPolicy.PackFiltIdGenarator++
 		}
-		pccRule.FlowInfos = flowInfos
+		pccRule.SetFlowInfos(flowInfos)
 		flowStatus := medComp.GetFStatus()
 		for _, sc := range medSubComps {
 			st := sc.GetFStatus()
@@ -689,36 +744,36 @@ func handleCombinedMediaSubComponents(
 		tcData := util.CreateTcData(smPolicy.PccRuleIdGenarator, "", flowStatus)
 		util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, tcData, &qosData, nil, nil)
 		smPolicy.PccRuleIdGenarator++
-		logger.PolicyAuthorizationlog.Debugf("pcc Rule ID [%s]", pccRule.GetPccRuleId())
+		logger.PolicyAuthorizationLog.Debugf("pcc Rule ID [%s]", pccRule.GetPccRuleId())
 	} else {
 		// ----------------------------------------------------------------
 		// Step 3 : Existing PCC Rule found, merge new flows and update if needed
 		// ----------------------------------------------------------------
-		pccRule = &existingPccRule
-		logger.PolicyAuthorizationlog.Infof("found existing PCC Rule ID [%s]", pccRule.GetPccRuleId())
+		pccRule = existingPccRule
+		logger.PolicyAuthorizationLog.Infof("found existing PCC Rule ID [%s]", pccRule.GetPccRuleId())
 
-		if len(pccRule.RefQosData) > 0 {
+		if pccRule.HasRefQosData() && len(pccRule.GetRefQosData()) > 0 {
 			if smPolicy.PolicyDecision.QosDecs == nil {
-				logger.PolicyAuthorizationlog.Warnf("existing PCC Rule [%s] has RefQosData but QosDecs is nil", pccRule.GetPccRuleId())
+				logger.PolicyAuthorizationLog.Warnf("existing PCC Rule [%s] has RefQosData but QosDecs is nil", pccRule.GetPccRuleId())
 			} else {
-				for _, qosRef := range pccRule.RefQosData {
+				for _, qosRef := range pccRule.GetRefQosData() {
 					if qosData, ok := (*smPolicy.PolicyDecision.QosDecs)[qosRef]; ok {
-						logger.PolicyAuthorizationlog.Debugf("existing PCC Rule [%s] has QosData ID [%s]",
+						logger.PolicyAuthorizationLog.Debugf("existing PCC Rule [%s] has QosData ID [%s]",
 							pccRule.GetPccRuleId(), qosData.GetQosId())
 					} else {
-						logger.PolicyAuthorizationlog.Warnf("existing PCC Rule [%s] has RefQosData [%s] but not found in QosDecs",
+						logger.PolicyAuthorizationLog.Warnf("existing PCC Rule [%s] has RefQosData [%s] but not found in QosDecs",
 							pccRule.GetPccRuleId(), qosRef)
 					}
 				}
 			}
 		} else {
-			logger.PolicyAuthorizationlog.Infof("existing PCC Rule [%s] has no QosData references", pccRule.GetPccRuleId())
+			logger.PolicyAuthorizationLog.Infof("existing PCC Rule [%s] has no QosData references", pccRule.GetPccRuleId())
 		}
 
 		// Merge new flows (FlowInfos) into the existing PCC Rule if not already present
 		for _, nf := range flowInfos {
 			found := false
-			for _, ef := range pccRule.FlowInfos {
+			for _, ef := range pccRule.GetFlowInfos() {
 				if ef.GetFlowDescription() == nf.GetFlowDescription() {
 					found = true
 					break
@@ -726,31 +781,47 @@ func handleCombinedMediaSubComponents(
 			}
 			if !found {
 				nf.SetPackFiltId(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
-				smPolicy.PackFiltMapToPccRuleId[nf.GetPackFiltId()] = pccRule.PccRuleId
+				smPolicy.PackFiltMapToPccRuleId[nf.GetPackFiltId()] = pccRule.GetPccRuleId()
 				smPolicy.PackFiltIdGenarator++
-				pccRule.FlowInfos = append(pccRule.FlowInfos, nf)
+				pccRule.SetFlowInfos(append(pccRule.GetFlowInfos(), nf))
 			}
 		}
 	}
 
-	smPolicy.PolicyDecision.PccRules[pccRule.GetPccRuleId()] = *pccRule
-	logger.PolicyAuthorizationlog.Debugf("pcc Rule ID [%s] stored successfully in PolicyDecision", pccRule.GetPccRuleId())
-	logger.PolicyAuthorizationlog.Debugf("final PCC Rule Snapshot for ID [%s]:", pccRule.GetPccRuleId())
-	logger.PolicyAuthorizationlog.Debugf("Precedence: %d", pccRule.GetPrecedence())
-	for _, fi := range pccRule.FlowInfos {
-		logger.PolicyAuthorizationlog.Debugf("FlowDescription: %s, PackFiltId: %s", fi.GetFlowDescription(), fi.GetPackFiltId())
+	smPolicy.PolicyDecision.GetPccRules()[pccRule.GetPccRuleId()] = pccRule
+	logger.PolicyAuthorizationLog.Debugf("pcc Rule ID [%s] stored successfully in PolicyDecision", pccRule.GetPccRuleId())
+	logger.PolicyAuthorizationLog.Debugf("final PCC Rule Snapshot for ID [%s]:", pccRule.GetPccRuleId())
+	logger.PolicyAuthorizationLog.Debugf("Precedence: %d", pccRule.GetPrecedence())
+	for _, fi := range pccRule.GetFlowInfos() {
+		logger.PolicyAuthorizationLog.Debugf("FlowDescription: %s, PackFiltId: %s", fi.GetFlowDescription(), fi.GetPackFiltId())
 	}
-	logger.PolicyAuthorizationlog.Debugf("RefQosData:")
-	for _, qosRef := range pccRule.RefQosData {
-		qosData, ok := (smPolicy.PolicyDecision.GetQosDecs())[qosRef]
+	logger.PolicyAuthorizationLog.Debugf("RefQosData:")
+	for _, qosRef := range pccRule.GetRefQosData() {
+		qosData, ok := smPolicy.PolicyDecision.GetQosDecs()[qosRef]
 		if ok {
-			logger.PolicyAuthorizationlog.Debugf("QosId: %s, 5QI: %d", qosData.GetQosId(), qosData.GetVar5qi())
+			logger.PolicyAuthorizationLog.Debugf("QosId: %s, 5QI: %d", qosData.GetQosId(), qosData.GetVar5qi())
 		} else {
-			logger.PolicyAuthorizationlog.Warnf("    QosData reference [%s] not found", qosRef)
+			logger.PolicyAuthorizationLog.Warnf("    QosData reference [%s] not found", qosRef)
 		}
 	}
-	logger.PolicyAuthorizationlog.Debugw("pcc rule full snapshot", "pccRuleId", pccRule.GetPccRuleId(), "pccRule", pccRule)
+	logger.PolicyAuthorizationLog.Debugw("pcc rule full snapshot", "pccRuleId", pccRule.GetPccRuleId(), "pccRule", pccRule)
 	return pccRule, nil
+}
+
+// snapshotForNotification clones a stored decision for publication, or returns nil when there is
+// none.
+//
+// A notification carries the decision by pointer and the field is optional, so the code this
+// replaces passed a nil straight through. Cloning has to keep that: a session with no stored
+// decision must still be answerable rather than take the process down. Callers hold PolicyMu, so
+// this clones directly rather than asking for a snapshot.
+func snapshotForNotification(decision *models.SmPolicyDecision) *models.SmPolicyDecision {
+	if decision == nil {
+		return nil
+	}
+	snapshot := pcfContext.CloneSmPolicyDecisionContainers(*decision)
+
+	return &snapshot
 }
 
 func buildRelatedSmPolicyDecision(
@@ -762,63 +833,64 @@ func buildRelatedSmPolicyDecision(
 	}
 
 	filteredDecision := *policyDecision
-	pccRules := make(map[string]models.PccRule)
-	qosDecs := make(map[string]models.QosData)
-	traffContDecs := make(map[string]models.TrafficControlData)
-	chgDecs := make(map[string]models.ChargingData)
-	umDecs := make(map[string]models.UsageMonitoringData)
+	pccRules := make(map[string]*models.PccRule)
+	qosDecs := make(map[string]*models.QosData)
+	traffContDecs := make(map[string]*models.TrafficControlData)
+	chgDecs := make(map[string]*models.ChargingData)
+	umDecs := make(map[string]*models.UsageMonitoringData)
 
 	for _, pccRuleID := range relatedPccRuleIds {
-		pccRule, ok := policyDecision.PccRules[pccRuleID]
+		pccRule, ok := policyDecision.GetPccRules()[pccRuleID]
 		if !ok {
 			continue
 		}
-		pccRules[pccRuleID] = pccRule
+		pccRuleCopy := *pccRule
+		pccRules[pccRuleID] = &pccRuleCopy
 
-		if policyDecision.QosDecs != nil {
-			for _, qosID := range pccRule.RefQosData {
-				if qos, ok := (*policyDecision.QosDecs)[qosID]; ok {
-					qosDecs[qosID] = qos
-				}
+		for _, qosID := range pccRule.GetRefQosData() {
+			if qos, ok := policyDecision.GetQosDecs()[qosID]; ok {
+				qosCopy := *qos
+				qosDecs[qosID] = &qosCopy
 			}
 		}
-		if policyDecision.TraffContDecs != nil {
-			for _, tcID := range pccRule.RefTcData {
-				if tc, ok := (*policyDecision.TraffContDecs)[tcID]; ok {
-					traffContDecs[tcID] = tc
-				}
+		for _, tcID := range pccRule.GetRefTcData() {
+			if tc, ok := policyDecision.GetTraffContDecs()[tcID]; ok {
+				tcCopy := *tc
+				traffContDecs[tcID] = &tcCopy
 			}
 		}
-		for _, chgID := range pccRule.RefChgData {
-			if chg, ok := policyDecision.ChgDecs[chgID]; ok {
-				chgDecs[chgID] = chg
+		for _, chgID := range pccRule.GetRefChgData() {
+			if chg, ok := policyDecision.GetChgDecs()[chgID]; ok {
+				chgCopy := *chg
+				chgDecs[chgID] = &chgCopy
 			}
 		}
-		for _, umID := range pccRule.RefUmData {
-			if um, ok := policyDecision.UmDecs[umID]; ok {
-				umDecs[umID] = um
+		for _, umID := range pccRule.GetRefUmData() {
+			if um, ok := policyDecision.GetUmDecs()[umID]; ok {
+				umCopy := *um
+				umDecs[umID] = &umCopy
 			}
 		}
 	}
 
-	filteredDecision.PccRules = pccRules
+	filteredDecision.SetPccRules(pccRules)
 	if len(qosDecs) > 0 {
-		filteredDecision.QosDecs = &qosDecs
+		filteredDecision.SetQosDecs(qosDecs)
 	} else {
 		filteredDecision.QosDecs = nil
 	}
 	if len(traffContDecs) > 0 {
-		filteredDecision.TraffContDecs = &traffContDecs
+		filteredDecision.SetTraffContDecs(traffContDecs)
 	} else {
 		filteredDecision.TraffContDecs = nil
 	}
 	if len(chgDecs) > 0 {
-		filteredDecision.ChgDecs = chgDecs
+		filteredDecision.SetChgDecs(chgDecs)
 	} else {
 		filteredDecision.ChgDecs = nil
 	}
 	if len(umDecs) > 0 {
-		filteredDecision.UmDecs = umDecs
+		filteredDecision.SetUmDecs(umDecs)
 	} else {
 		filteredDecision.UmDecs = nil
 	}
@@ -830,16 +902,15 @@ func buildRelatedSmPolicyDecision(
 func HandleDeleteAppSessionContext(request *httpwrapper.Request) *httpwrapper.Response {
 	eventsSubscReqData := request.Body.(*models.EventsSubscReqData)
 	appSessID := request.Params["appSessionId"]
-	logger.PolicyAuthorizationlog.Infof("handle Del AppSessions, AppSessionId[%s]", appSessID)
+	logger.PolicyAuthorizationLog.Infof("handle Del AppSessions, AppSessionId[%s]", appSessID)
 
 	problemDetails := DeleteAppSessionContextProcedure(appSessID, eventsSubscReqData)
 	if problemDetails == nil {
 		stats.IncrementPcfPolicyAuthorizationStats("delete", "application_sessions", "SUCCESS")
 		return httpwrapper.NewResponse(http.StatusNoContent, nil, nil)
-	} else {
-		stats.IncrementPcfPolicyAuthorizationStats("delete", "application_sessions", "FAILURE")
-		return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 	}
+	stats.IncrementPcfPolicyAuthorizationStats("delete", "application_sessions", "FAILURE")
+	return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 }
 
 func DeleteAppSessionContextProcedure(appSessID string,
@@ -855,60 +926,62 @@ func DeleteAppSessionContextProcedure(appSessID string,
 		return problemDetail
 	}
 	if eventsSubscReqData != nil {
-		logger.PolicyAuthorizationlog.Warnln("delete AppSessions does not support with Event Subscription")
+		logger.PolicyAuthorizationLog.Warnln("delete AppSessions does not support with Event Subscription")
 	}
 	// Remove related pcc rule resource
 	smPolicy := appSession.SmPolicyData
+
+	// Held from the first change to the session's policy until just before the notification goes
+	// out, and no further: the dispatcher calls its handler synchronously, so that send is a
+	// blocking POST to the SMF. sync.OnceFunc is what makes both true at once — the deferred call
+	// covers every early return below, and the explicit one before the send is not undone by it.
+	smPolicy.PolicyMu.Lock()
+	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
+	defer unlockPolicy()
+
 	for _, pccRuleID := range appSession.RelatedPccRuleIds {
 		if err := smPolicy.RemovePccRule(pccRuleID, nil); err != nil {
-			logger.PolicyAuthorizationlog.Warnln(err.Error())
+			logger.PolicyAuthorizationLog.Warnln(err.Error())
 		}
 	}
 
-	delete(smPolicy.AppSessions, appSessID)
+	smPolicy.RemoveAppSession(appSessID)
 
-	logger.PolicyAuthorizationlog.Infof("app session Id[%s] Del", appSessID)
-
-	// TODO: AccUsageReport
-	// if appSession.AccUsage != nil {
-
-	// 	resp := models.AppSessionContext{
-	// 		EvsNotif: &models.EventsNotification{
-	// 			UsgRep: appSession.AccUsage,
-	// 		},
-	// 	}
-	// 	message.SendHttpResponseMessage(httpChannel, nil, http.StatusOK, resp)
-	// } else {
-	// }
+	logger.PolicyAuthorizationLog.Infof("app session Id[%s] Del", appSessID)
 
 	pcfSelf.AppSessionPool.Delete(appSessID)
 
 	smPolicy.ArrangeExistEventSubscription()
 
 	// Notify SMF About Pcc Rule moval
-	smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.PduSessionId)
-	notification := models.SmPolicyNotification{
-		ResourceUri:      openapi.PtrString(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
-		SmPolicyDecision: smPolicy.PolicyDecision,
-	}
-	notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(smPolicy.PolicyContext.NotificationUri, &notification)
-	logger.PolicyAuthorizationlog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+	smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.GetPduSessionId())
+	// A snapshot, not the stored decision. What goes out is marshalled after the lock is released,
+	// and sending the stored pointer would be marshalling containers another goroutine may be
+	// writing. Cloned here rather than through SnapshotPolicyDecision because the lock is held.
+	notified := snapshotForNotification(smPolicy.PolicyDecision)
+	notification := models.NewSmPolicyNotification()
+	notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
+	notification.SetSmPolicyDecision(*notified)
+	notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+	unlockPolicy()
+
+	notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
+	logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
 	return nil
 }
 
 // HandleGetAppSession - Reads an existing Individual Application Session Context
 func HandleGetAppSessionContext(request *httpwrapper.Request) *httpwrapper.Response {
 	appSessID := request.Params["appSessionId"]
-	logger.PolicyAuthorizationlog.Infof("handle Get AppSessions, AppSessionId[%s]", appSessID)
+	logger.PolicyAuthorizationLog.Infof("handle Get AppSessions, AppSessionId[%s]", appSessID)
 
 	problemDetails, response := GetAppSessionContextProcedure(appSessID)
 	if problemDetails == nil {
 		stats.IncrementPcfPolicyAuthorizationStats("get", "application_sessions", "SUCCESS")
 		return httpwrapper.NewResponse(http.StatusOK, nil, response)
-	} else {
-		stats.IncrementPcfPolicyAuthorizationStats("get", "application_sessions", "FAILURE")
-		return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 	}
+	stats.IncrementPcfPolicyAuthorizationStats("get", "application_sessions", "FAILURE")
+	return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 }
 
 func GetAppSessionContextProcedure(appSessID string) (*models.ProblemDetails, *models.AppSessionContext) {
@@ -922,7 +995,7 @@ func GetAppSessionContextProcedure(appSessID string) (*models.ProblemDetails, *m
 		problemDetail := util.GetProblemDetail("can't find app session", util.APPLICATION_SESSION_CONTEXT_NOT_FOUND)
 		return problemDetail, nil
 	}
-	logger.PolicyAuthorizationlog.Debugf("app Session Id[%s] Get", appSessID)
+	logger.PolicyAuthorizationLog.Debugf("app Session Id[%s] Get", appSessID)
 	return nil, appSession.AppSessionContext
 }
 
@@ -930,16 +1003,15 @@ func GetAppSessionContextProcedure(appSessID string) (*models.ProblemDetails, *m
 func HandleModAppSessionContext(request *httpwrapper.Request) *httpwrapper.Response {
 	appSessID := request.Params["appSessionId"]
 	ascUpdateData := request.Body.(models.AppSessionContextUpdateData)
-	logger.PolicyAuthorizationlog.Infof("handle Modify AppSessions, AppSessionId[%s]", appSessID)
+	logger.PolicyAuthorizationLog.Infof("handle Modify AppSessions, AppSessionId[%s]", appSessID)
 
 	problemDetails, response := ModAppSessionContextProcedure(appSessID, ascUpdateData)
 	if problemDetails == nil {
 		stats.IncrementPcfPolicyAuthorizationStats("update", "application_sessions", "SUCCESS")
 		return httpwrapper.NewResponse(http.StatusOK, nil, response)
-	} else {
-		stats.IncrementPcfPolicyAuthorizationStats("update", "application_sessions", "FAILURE")
-		return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 	}
+	stats.IncrementPcfPolicyAuthorizationStats("update", "application_sessions", "FAILURE")
+	return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 }
 
 func ModAppSessionContextProcedure(appSessID string,
@@ -951,24 +1023,31 @@ func ModAppSessionContextProcedure(appSessID string,
 		appSession = val.(*pcfContext.AppSessionData)
 	}
 	if appSession == nil {
-		problemDetail := util.GetProblemDetail("can't find app session", util.APPLICATION_SESSION_CONTEXT_NOT_FOUND)
+		problemDetail := util.GetProblemDetail("cannot find app session", util.APPLICATION_SESSION_CONTEXT_NOT_FOUND)
 		return problemDetail, nil
 	}
 	appSessCtx := appSession.AppSessionContext
 	if ascUpdateData.GetBdtRefId() != "" {
-		appSessCtx.AscReqData.Get().BdtRefId = ascUpdateData.BdtRefId
+		appSessCtx.AscReqData.Get().SetBdtRefId(ascUpdateData.GetBdtRefId())
 		if err := handleBDTPolicyInd(pcfSelf, appSessCtx); err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_REQUEST_PARAMETERS)
 			return problemDetail, nil
 		}
-		logger.PolicyAuthorizationlog.Debugf("app session Id[%s] Updated", appSessID)
+		logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Updated", appSessID)
 		return nil, appSessCtx
 	}
 	smPolicy := appSession.SmPolicyData
 	if smPolicy == nil {
-		problemDetail := util.GetProblemDetail("Can't find related PDU Session", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+		problemDetail := util.GetProblemDetail("cannot find related PDU Session", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 		return problemDetail, nil
 	}
+
+	// See the PolicyMu contract. Taken after the nil check, held across the whole mutation
+	// sequence, and released before the notification, which is a blocking POST to the SMF. The
+	// deferred OnceFunc covers every early return below, and does not undo the explicit release.
+	smPolicy.PolicyMu.Lock()
+	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
+	defer unlockPolicy()
 	// InfluenceOnTrafficRouting = 1 in 29514 &  Traffic Steering Control support = 1 in 29512
 	traffRoutSupp := util.CheckSuppFeat(appSessCtx.AscRespData.GetSuppFeat(),
 		1) && util.CheckSuppFeat(smPolicy.PolicyDecision.GetSuppFeat(), 1)
@@ -976,51 +1055,50 @@ func ModAppSessionContextProcedure(appSessID string,
 	// Event Subscription
 	eventSubs := make(map[models.AfEventPcf]models.AfNotifMethod)
 	updateSMpolicy := false
-	if ascUpdateData.MedComponents != nil {
-		logger.PolicyAuthorizationlog.Infoln("[Update] Processing Media Components from AppSession")
 
+	if ascUpdateData.HasMedComponents() {
 		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
-		for compN, medCompRm := range *ascUpdateData.MedComponents {
-			medComp := transferMedCompRmToMedComp(&medCompRm)
-
+		for compN, medCompRm := range ascUpdateData.GetMedComponents() {
 			removeMediaComp(appSession, compN)
-			if reflect.ValueOf(medComp).IsZero() {
-				// remove MediaComp(media Comp is null)
+			if reflect.ValueOf(medCompRm).IsZero() {
+				// media component is null => removal only, nothing to reinstall
 				continue
 			}
-
+			medComp := transferMedCompRmToMedComp(medCompRm)
+			// modify MediaComp(remove and reinstall again)
 			var pccRule *models.PccRule
 			var appID string
 			var routeReq *models.AfRoutingRequirement
 			var var5qi int32 = 9
-			if medComp.GetMedType() != "" {
-				var5qi = util.MediaTypeTo5qiMap[medComp.GetMedType()]
+			// Checked lookup: an unmapped media type must keep the default above rather than
+			// becoming a 5QI of 0, which is not an assigned value.
+			if mapped, ok := util.MediaTypeTo5qiMap[medComp.GetMedType()]; ok {
+				var5qi = mapped
 			}
-
-			if medComp.MedSubComps != nil {
+			if medComp.HasMedSubComps() {
 				var allFlowInfos []models.FlowInformation
 				var medSubCompsList []models.MediaSubComponent
-				for _, medSubComp := range *medComp.MedSubComps {
-					if flowInfos, err := getFlowInfos(&medSubComp); err != nil {
+				for _, medSubComp := range medComp.GetMedSubComps() {
+					flowInfos, err := getFlowInfos(&medSubComp)
+					if err != nil {
 						problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 						return problemDetail, nil
-					} else {
-						allFlowInfos = append(allFlowInfos, flowInfos...)
-						medSubCompsList = append(medSubCompsList, medSubComp)
 					}
+					allFlowInfos = append(allFlowInfos, flowInfos...)
+					medSubCompsList = append(medSubCompsList, medSubComp)
 				}
-				if tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, medComp,
-					medSubCompsList, var5qi, allFlowInfos); problemDetail != nil {
+				tempPccRule, problemDetail := handleCombinedMediaSubComponents(smPolicy, medComp,
+					medSubCompsList, var5qi, allFlowInfos)
+				if problemDetail != nil {
 					return problemDetail, nil
-				} else {
-					pccRule = tempPccRule
 				}
+				pccRule = tempPccRule
 				for _, medSubComp := range medSubCompsList {
-					key := fmt.Sprintf("%d-%d", medComp.MedCompN, medSubComp.FNum)
-					relatedPccRuleIds[key] = pccRule.PccRuleId
+					key := fmt.Sprintf("%d-%d", medComp.GetMedCompN(), medSubComp.GetFNum())
+					relatedPccRuleIds[key] = pccRule.GetPccRuleId()
 				}
 				updateSMpolicy = true
-				maxPrecedence = getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
+				maxPrecedence = getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules())
 				continue
 			} else if medComp.GetAfAppId() != "" {
 				// if medComp.AfAppId has value -> find pccRule by reqData.AfAppId, otherwise create a new pcc rule
@@ -1029,48 +1107,46 @@ func ModAppSessionContextProcedure(appSessID string,
 			} else if ascUpdateData.GetAfAppId() != "" {
 				appID = ascUpdateData.GetAfAppId()
 				routeReq = medComp.AfRoutReq
-				logger.PolicyAuthorizationlog.Infof("[AppID] Using AfAppId from AscUpdateData: %s", appID)
+				logger.PolicyAuthorizationLog.Infof("[AppID] Using AfAppId from AscUpdateData: %s", appID)
 			} else {
 				problemDetail := util.GetProblemDetail("Media Component needs flows of subComp or afAppId",
 					util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 				return problemDetail, nil
 			}
 
-			_, existingPccRule, found := util.GetPccRuleByAfAppId(smPolicy.PolicyDecision.PccRules, appID)
+			_, existingPccRule, found := util.GetPccRuleByAfAppId(smPolicy.PolicyDecision.GetPccRules(), appID)
 			if !found { // create new pcc rule
 				pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, maxPrecedence+1, nil, appID)
 				qosData := util.CreateQosData(smPolicy.PccRuleIdGenarator, var5qi, 8)
-				logger.PolicyAuthorizationlog.Infof("[QoS] Created QoS ID=%s for 5QI=%d", qosData.QosId, var5qi)
-
-				if var5qi <= 4 {
+				if pcfContext.IsStandardisedGbr5QI(var5qi) {
+					// update Qos Data according to request BitRate
 					var ul, dl bool
 					qosData, ul, dl = updateQosInMedComp(qosData, medComp)
 					if problemDetail := modifyRemainBitRate(smPolicy, &qosData, ul, dl); problemDetail != nil {
-						logger.PolicyAuthorizationlog.Errorf("[Error] modifyRemainBitRate failed: %s", problemDetail.Detail)
+						logger.PolicyAuthorizationLog.Errorf("[Error] modifyRemainBitRate failed: %s", problemDetail.Detail)
 						return problemDetail, nil
 					}
-					logger.PolicyAuthorizationlog.Infof("[QoS] Updated QoS with remaining bitrate UL=%v, DL=%v", ul, dl)
+					logger.PolicyAuthorizationLog.Infof("[QoS] Updated QoS with remaining bitrate UL=%v, DL=%v", ul, dl)
 				}
 
 				util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, nil, &qosData, nil, nil)
-				logger.PolicyAuthorizationlog.Infof("[Update] Set related QoS to PCC Rule ID=%s", pccRule.PccRuleId)
+				logger.PolicyAuthorizationLog.Infof("[Update] Set related QoS to PCC Rule ID=%s", pccRule.PccRuleId)
 
 				smPolicy.PccRuleIdGenarator++
 				maxPrecedence++
 			} else {
-				pccRule = &existingPccRule
+				pccRule = existingPccRule
 				// update qos
-				var qosData models.QosData
-				for _, qosID := range pccRule.RefQosData {
-					qosData = (*smPolicy.PolicyDecision.QosDecs)[qosID]
-					if qosData.GetVar5qi() == var5qi && qosData.GetVar5qi() <= 4 {
+				for _, qosID := range pccRule.GetRefQosData() {
+					qosData := *(*smPolicy.PolicyDecision.QosDecs)[qosID]
+					if qosData.GetVar5qi() == var5qi && pcfContext.IsStandardisedGbr5QI(qosData.GetVar5qi()) {
 						var ul, dl bool
-						qosData, ul, dl = updateQosInMedComp((*smPolicy.PolicyDecision.QosDecs)[qosID], medComp)
+						qosData, ul, dl = updateQosInMedComp(qosData, medComp)
 						if problemDetail := modifyRemainBitRate(smPolicy, &qosData, ul, dl); problemDetail != nil {
-							logger.PolicyAuthorizationlog.Errorf("[Error] modifyRemainBitRate failed on update: %s", problemDetail.Detail)
+							logger.PolicyAuthorizationLog.Errorf("[Error] modifyRemainBitRate failed on update: %s", problemDetail.Detail)
 							return problemDetail, nil
 						}
-						(*smPolicy.PolicyDecision.QosDecs)[qosData.QosId] = qosData
+						(*smPolicy.PolicyDecision.QosDecs)[qosData.QosId] = &qosData
 					}
 				}
 			}
@@ -1078,30 +1154,27 @@ func ModAppSessionContextProcedure(appSessID string,
 			if traffRoutSupp {
 				pccRule = provisioningOfTrafficRoutingInfo(smPolicy, appID, routeReq, medComp.GetFStatus())
 			}
-
-			key := fmt.Sprintf("%d", medComp.MedCompN)
-			relatedPccRuleIds[key] = pccRule.PccRuleId
+			key := fmt.Sprintf("%d", medComp.GetMedCompN())
+			relatedPccRuleIds[key] = pccRule.GetPccRuleId()
 			updateSMpolicy = true
-			logger.PolicyAuthorizationlog.Infof("[Update] Linked MediaCompN=%s to PCC Rule ID=%s", key, pccRule.PccRuleId)
+			logger.PolicyAuthorizationLog.Infof("[Update] Linked MediaCompN=%s to PCC Rule ID=%s", key, pccRule.PccRuleId)
 		}
 	}
 	// Update of traffic routing information
 	// TODO: check ascUpdateData.AfAppId with appSessCtx.AscReqData.AfAppId (now ascUpdateData.AfAppId is empty)
-	if ascUpdateData.AfRoutReq.Get() != nil && traffRoutSupp {
-		logger.PolicyAuthorizationlog.Infof("update traffic routing info - [%+v]", ascUpdateData.AfRoutReq)
-		appSessCtx.AscReqData.Get().AfRoutReq = transferAfRoutReqRmToAfRoutReq(ascUpdateData.GetAfRoutReq())
+	if afRoutReqRm := ascUpdateData.AfRoutReq.Get(); afRoutReqRm != nil && traffRoutSupp {
+		logger.PolicyAuthorizationLog.Infof("update traffic routing info - [%+v]", ascUpdateData.AfRoutReq)
+		appSessCtx.AscReqData.Get().SetAfRoutReq(transferAfRoutReqRmToAfRoutReq(*afRoutReqRm))
 		// Update SmPolicyDecision
 		pccRule := provisioningOfTrafficRoutingInfo(smPolicy,
 			appSessCtx.AscReqData.Get().GetAfAppId(), appSessCtx.AscReqData.Get().AfRoutReq, "")
 		key := fmt.Sprintf("appID-%s", *appSessCtx.AscReqData.Get().AfAppId)
-		relatedPccRuleIds[key] = pccRule.PccRuleId
+		relatedPccRuleIds[key] = pccRule.GetPccRuleId()
 		updateSMpolicy = true
 	}
 
 	// Merge Original PccRuleId and new
-	for key, pccRuleID := range appSession.RelatedPccRuleIds {
-		relatedPccRuleIds[key] = pccRuleID
-	}
+	maps.Copy(relatedPccRuleIds, appSession.RelatedPccRuleIds)
 
 	evSubs := ascUpdateData.EvSubsc.Get()
 	if evSubs != nil {
@@ -1110,9 +1183,9 @@ func ModAppSessionContextProcedure(appSessID string,
 				// default value "EVENT_DETECTION"
 				subs.SetNotifMethod(models.AFNOTIFMETHOD_EVENT_DETECTION)
 			}
-			eventSubs[subs.Event] = *subs.NotifMethod.Ptr()
+			eventSubs[subs.GetEvent()] = subs.GetNotifMethod()
 			var trig models.PolicyControlRequestTrigger
-			switch subs.Event {
+			switch subs.GetEvent() {
 			case models.AFEVENTPCF_ACCESS_TYPE_CHANGE:
 				trig = models.POLICYCONTROLREQUESTTRIGGER_AC_TY_CH
 			// case models.AFEVENTPCF_FAILED_RESOURCES_ALLOCATION:
@@ -1123,11 +1196,20 @@ func ModAppSessionContextProcedure(appSessID string,
 			case models.AFEVENTPCF_QOS_NOTIF:
 				// Subscriptions to Service Data Flow QoS notification control
 				for _, pccRuleID := range relatedPccRuleIds {
-					pccRule := smPolicy.PolicyDecision.PccRules[pccRuleID]
-					for _, qosID := range pccRule.RefQosData {
-						qosData := (*smPolicy.PolicyDecision.QosDecs)[qosID]
-						qosData.Qnc = openapi.PtrBool(true)
-						(*smPolicy.PolicyDecision.QosDecs)[qosID] = qosData
+					pccRule := smPolicy.PolicyDecision.GetPccRules()[pccRuleID]
+					qosDecs := smPolicy.PolicyDecision.GetQosDecs()
+					for _, qosID := range pccRule.GetRefQosData() {
+						qosData, ok := qosDecs[qosID]
+						if !ok {
+							continue
+						}
+						// The SMF only learns of notification control from the decision it is sent,
+						// and the trigger below may already be installed.
+						if !qosData.GetQnc() {
+							qosData.SetQnc(true)
+							qosDecs[qosID] = qosData
+							updateSMpolicy = true
+						}
 					}
 				}
 				trig = models.POLICYCONTROLREQUESTTRIGGER_QOS_NOTIF
@@ -1137,7 +1219,7 @@ func ModAppSessionContextProcedure(appSessID string,
 			case models.AFEVENTPCF_USAGE_REPORT:
 				trig = models.POLICYCONTROLREQUESTTRIGGER_US_RE
 			default:
-				logger.PolicyAuthorizationlog.Warnln("AF Event is unknown")
+				logger.PolicyAuthorizationLog.Warnln("AF Event is unknown")
 				continue
 			}
 			if !util.CheckPolicyControlReqTrig(smPolicy.PolicyDecision.PolicyCtrlReqTriggers, trig) {
@@ -1146,16 +1228,16 @@ func ModAppSessionContextProcedure(appSessID string,
 			}
 		}
 		// update Context
-		if appSessCtx.AscReqData.Get().EvSubsc == nil {
+		if !appSessCtx.AscReqData.Get().HasEvSubsc() {
 			appSessCtx.AscReqData.Get().EvSubsc = models.NewEventsSubscReqDataWithDefaults()
 		}
-		appSessCtx.AscReqData.Get().EvSubsc.Events = ascUpdateData.EvSubsc.Get().Events
+		appSessCtx.AscReqData.Get().EvSubsc.Events = ascUpdateData.EvSubsc.Get().GetEvents()
 		if ascUpdateData.EvSubsc.Get().GetNotifUri() != "" {
-			appSessCtx.AscReqData.Get().EvSubsc.NotifUri = ascUpdateData.EvSubsc.Get().NotifUri
+			appSessCtx.AscReqData.Get().EvSubsc.SetNotifUri(ascUpdateData.EvSubsc.Get().GetNotifUri())
 			appSession.EventUri = ascUpdateData.EvSubsc.Get().GetNotifUri()
 		}
-		if ascUpdateData.EvSubsc.Get().UsgThres.Get() != nil {
-			appSessCtx.AscReqData.Get().EvSubsc.UsgThres = threshRmToThresh(ascUpdateData.EvSubsc.Get().UsgThres.Get())
+		if usgThresRm := ascUpdateData.EvSubsc.Get().UsgThres.Get(); usgThresRm != nil {
+			appSessCtx.AscReqData.Get().EvSubsc.SetUsgThres(*threshRmToThresh(usgThresRm))
 		}
 	} else {
 		// remove eventSubs
@@ -1168,13 +1250,12 @@ func ModAppSessionContextProcedure(appSessID string,
 	if ascUpdateData.GetAspId() != "" && ascUpdateData.GetSponId() != "" {
 		umID := util.GetUmId(ascUpdateData.GetAspId(), ascUpdateData.GetSponId())
 		var umData *models.UsageMonitoringData
-		if tempUmData, err := extractUmData(umID, eventSubs,
-			threshRmToThresh(ascUpdateData.EvSubsc.Get().UsgThres.Get())); err != nil {
+		tempUmData, err := extractUmData(umID, eventSubs, threshRmToThresh(ascUpdateData.EvSubsc.Get().UsgThres.Get()))
+		if err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 			return problemDetail, nil
-		} else {
-			umData = tempUmData
 		}
+		umData = tempUmData
 		if err := handleSponsoredConnectivityInformation(smPolicy, relatedPccRuleIds, ascUpdateData.GetAspId(),
 			ascUpdateData.GetSponId(), ascUpdateData.GetSponStatus(), umData, &updateSMpolicy); err != nil {
 			problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
@@ -1186,7 +1267,7 @@ func ModAppSessionContextProcedure(appSessID string,
 		appSession.RelatedPccRuleIds = relatedPccRuleIds
 		appSession.PccRuleIdMapToCompId = reverseStringMap(relatedPccRuleIds)
 	}
-	appSessCtx.EvsNotif = &models.EventsNotification{}
+	appSessCtx.EvsNotif = models.NewEventsNotificationWithDefaults()
 	// Set Event Subsciption related Data
 	if len(eventSubs) > 0 {
 		appSession.Events = eventSubs
@@ -1209,32 +1290,37 @@ func ModAppSessionContextProcedure(appSessID string,
 			appSessCtx.EvsNotif.RatType = smPolicy.PolicyContext.RatType
 		}
 	}
-	if appSessCtx.EvsNotif.EvNotifs == nil {
+	if len(appSessCtx.EvsNotif.GetEvNotifs()) == 0 {
 		appSessCtx.EvsNotif = nil
 	}
 
 	// TODO: MPS Service
-	logger.PolicyAuthorizationlog.Debugf("app session Id[%s] Updated", appSessID)
+	logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Updated", appSessID)
 
 	smPolicy.ArrangeExistEventSubscription()
 
 	// Send Notification to SMF
 	if updateSMpolicy {
 		smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.PduSessionId)
-		notification := models.SmPolicyNotification{
-			ResourceUri:      openapi.PtrString(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
-			SmPolicyDecision: smPolicy.PolicyDecision,
-		}
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(smPolicy.PolicyContext.NotificationUri, &notification)
-		logger.PolicyAuthorizationlog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
+		// released. Cloned directly because the lock is held here.
+		notified := snapshotForNotification(smPolicy.PolicyDecision)
+		notification := models.NewSmPolicyNotification()
+		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
+		notification.SetSmPolicyDecision(*notified)
+		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+		unlockPolicy()
+
+		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
+		logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
 	}
 	return nil, appSessCtx
 }
 
 // HandleDeleteEventsSubsc - deletes the Events Subscription subresource
 func HandleDeleteEventsSubscContext(request *httpwrapper.Request) *httpwrapper.Response {
-	appSessID := request.Params["appSessID"]
-	logger.PolicyAuthorizationlog.Debugf("handle Del AppSessions Events Subsc, AppSessionId[%s]", appSessID)
+	appSessID := request.Params["appSessionId"]
+	logger.PolicyAuthorizationLog.Debugf("handle Del AppSessions Events Subsc, AppSessionId[%s]", appSessID)
 
 	problemDetails := DeleteEventsSubscContextProcedure(appSessID)
 	if problemDetails == nil {
@@ -1256,25 +1342,44 @@ func DeleteEventsSubscContextProcedure(appSessID string) *models.ProblemDetails 
 		problemDetail := util.GetProblemDetail("can't find app session", util.APPLICATION_SESSION_CONTEXT_NOT_FOUND)
 		return problemDetail
 	}
+	// A background data transfer session has no SM policy and so nothing to subscribe to.
+	smPolicy := appSession.SmPolicyData
+	if smPolicy == nil {
+		return util.GetProblemDetail("cannot find related PDU Session", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+	}
+
+	// See the PolicyMu contract: held from the first change to this session's policy until just
+	// before the notification, which is a blocking POST to the SMF. The deferred OnceFunc covers
+	// the early returns; the explicit call before the send is not undone by it. Taken before the
+	// subscription is cleared, because the PUT and PATCH handlers read and write the same fields
+	// under it.
+	smPolicy.PolicyMu.Lock()
+	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
+	defer unlockPolicy()
+
 	appSession.Events = nil
 	appSession.EventUri = ""
 	appSession.AppSessionContext.EvsNotif = nil
-	appSession.AppSessionContext.AscReqData.Get().EvSubsc = nil
+	if ascReqData := appSession.AppSessionContext.AscReqData.Get(); ascReqData != nil {
+		ascReqData.EvSubsc = nil
+	}
 
-	// changed := appSession.SmPolicyData.ArrangeExistEventSubscription()
+	logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Del Events Subsc success", appSessID)
 
-	logger.PolicyAuthorizationlog.Debugf("app session Id[%s] Del Events Subsc success", appSessID)
-
-	smPolicy := appSession.SmPolicyData
 	// Send Notification to SMF
-	if changed := appSession.SmPolicyData.ArrangeExistEventSubscription(); changed {
+	if changed := smPolicy.ArrangeExistEventSubscription(); changed {
 		smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.PduSessionId)
-		notification := models.SmPolicyNotification{
-			ResourceUri:      openapi.PtrString(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
-			SmPolicyDecision: smPolicy.PolicyDecision,
-		}
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(smPolicy.PolicyContext.NotificationUri, &notification)
-		logger.PolicyAuthorizationlog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
+		// released. Cloned directly because the lock is held here.
+		notified := snapshotForNotification(smPolicy.PolicyDecision)
+		notification := models.NewSmPolicyNotification()
+		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
+		notification.SetSmPolicyDecision(*notified)
+		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+		unlockPolicy()
+
+		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
+		logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
 	}
 	return nil
 }
@@ -1282,8 +1387,8 @@ func DeleteEventsSubscContextProcedure(appSessID string) *models.ProblemDetails 
 // HandleUpdateEventsSubsc - creates or modifies an Events Subscription subresource
 func HandleUpdateEventsSubscContext(request *httpwrapper.Request) *httpwrapper.Response {
 	EventsSubscReqData := request.Body.(models.EventsSubscReqData)
-	appSessID := request.Params["appSessID"]
-	logger.PolicyAuthorizationlog.Debugf("handle Put AppSessions Events Subsc, AppSessionId[%s]", appSessID)
+	appSessID := request.Params["appSessionId"]
+	logger.PolicyAuthorizationLog.Debugf("handle Put AppSessions Events Subsc, AppSessionId[%s]", appSessID)
 
 	response, locationHeader, status, problemDetails := UpdateEventsSubscContextProcedure(appSessID, EventsSubscReqData)
 	if problemDetails != nil {
@@ -1292,7 +1397,7 @@ func HandleUpdateEventsSubscContext(request *httpwrapper.Request) *httpwrapper.R
 	} else if status == http.StatusCreated {
 		stats.IncrementPcfPolicyAuthorizationStats("update", "events_subscriptions", "SUCCESS")
 		headers := http.Header{
-			"Location": {locationHeader},
+			locationHeaderKey: {locationHeader},
 		}
 		return httpwrapper.NewResponse(http.StatusCreated, headers, response)
 	} else if status == http.StatusOK {
@@ -1308,17 +1413,29 @@ func HandleUpdateEventsSubscContext(request *httpwrapper.Request) *httpwrapper.R
 }
 
 func SendAppSessionEventNotification(appSession *pcfContext.AppSessionData, request models.EventsNotification) {
-	logger.PolicyAuthorizationlog.Debugln("send App Session Event Notification")
+	logger.PolicyAuthorizationLog.Debugln("send App Session Event Notification")
 	if appSession == nil {
-		logger.PolicyAuthorizationlog.Warnln("send App Session Event Notification Error[appSession is nil]")
+		logger.PolicyAuthorizationLog.Warnln("send App Session Event Notification Error[appSession is nil]")
 		return
 	}
-	uri := appSession.EventUri
+	sendAppSessionEventNotificationTo(appSession.AppSessionId, appSession.EventUri, request)
+}
+
+// sendAppSessionEventNotificationTo sends the notification to a callback URI the caller has
+// already read, for callers that took it under PolicyMu and must not hold the lock for the send.
+func sendAppSessionEventNotificationTo(appSessID, uri string, request models.EventsNotification) {
 	if uri != "" {
-		request.EvSubsUri = fmt.Sprintf("%s/events-subscription",
-			util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSession.AppSessionId))
+		request.EvSubsUri = eventsSubscriptionUri(appSessID)
 		postAppSessionCallbackJSON(uri, request, "App Session Event Notification")
 	}
+}
+
+// eventsSubscriptionUri is the URI of an application session's Events Subscription resource: the
+// identifier the AF knows the subscription by, which is what the "evSubsUri" attribute of every
+// notification carries (TS 29.514 clause 5.6.2.9, table 5.6.2.9-1). It is not the AF's own callback URI.
+func eventsSubscriptionUri(appSessID string) string {
+	return fmt.Sprintf("%s/events-subscription",
+		util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSessID))
 }
 
 func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData models.EventsSubscReqData) (
@@ -1334,13 +1451,25 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 		problemDetail := util.GetProblemDetail("can't find app session", util.APPLICATION_SESSION_CONTEXT_NOT_FOUND)
 		return nil, "", int(problemDetail.GetStatus()), problemDetail
 	}
+	// A background data transfer session has no SM policy and so nothing to subscribe to.
 	smPolicy := appSession.SmPolicyData
+	if smPolicy == nil {
+		problemDetail := util.GetProblemDetail("cannot find related PDU Session", util.REQUESTED_SERVICE_NOT_AUTHORIZED)
+		return nil, "", int(problemDetail.GetStatus()), problemDetail
+	}
+
+	// See the PolicyMu contract: held from the first change to this session's policy until just
+	// before the notification, which is a blocking POST to the SMF. The deferred OnceFunc covers
+	// the early returns; the explicit call before the send is not undone by it.
+	smPolicy.PolicyMu.Lock()
+	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
+	defer unlockPolicy()
 	eventSubs := make(map[models.AfEventPcf]models.AfNotifMethod)
 
 	updataSmPolicy := false
 	created := appSession.Events == nil
 
-	for _, subs := range eventsSubscReqData.Events {
+	for _, subs := range eventsSubscReqData.GetEvents() {
 		if subs.GetNotifMethod() == "" {
 			// default value "EVENT_DETECTION"
 			notifMethod := models.AFNOTIFMETHOD_EVENT_DETECTION
@@ -1359,11 +1488,20 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 		case models.AFEVENTPCF_QOS_NOTIF:
 			// Subscriptions to Service Data Flow QoS notification control
 			for _, pccRuleID := range appSession.RelatedPccRuleIds {
-				pccRule := smPolicy.PolicyDecision.PccRules[pccRuleID]
-				for _, qosID := range pccRule.RefQosData {
-					qosData := (*smPolicy.PolicyDecision.QosDecs)[qosID]
-					qosData.Qnc = openapi.PtrBool(true)
-					(*smPolicy.PolicyDecision.QosDecs)[qosID] = qosData
+				pccRule := smPolicy.PolicyDecision.GetPccRules()[pccRuleID]
+				qosDecs := smPolicy.PolicyDecision.GetQosDecs()
+				for _, qosID := range pccRule.GetRefQosData() {
+					qosData, ok := qosDecs[qosID]
+					if !ok || qosData == nil {
+						continue
+					}
+					// The SMF only learns of notification control from the decision it is sent,
+					// and the trigger below may already be installed.
+					if !qosData.GetQnc() {
+						qosData.SetQnc(true)
+						qosDecs[qosID] = qosData
+						updataSmPolicy = true
+					}
 				}
 			}
 			trig = models.POLICYCONTROLREQUESTTRIGGER_QOS_NOTIF
@@ -1373,7 +1511,7 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 		case models.AFEVENTPCF_USAGE_REPORT:
 			trig = models.POLICYCONTROLREQUESTTRIGGER_US_RE
 		default:
-			logger.PolicyAuthorizationlog.Warnln("AF Event is unknown")
+			logger.PolicyAuthorizationLog.Warnln("AF Event is unknown")
 			continue
 		}
 		if !util.CheckPolicyControlReqTrig(smPolicy.PolicyDecision.PolicyCtrlReqTriggers, trig) {
@@ -1383,12 +1521,20 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 	}
 	appSessCtx := appSession.AppSessionContext
 	// update Context
-	if appSessCtx.AscReqData.Get().EvSubsc == nil {
+	if !appSessCtx.AscReqData.Get().HasEvSubsc() {
 		appSessCtx.AscReqData.Get().EvSubsc = new(models.EventsSubscReqData)
 	}
-	appSessCtx.AscReqData.Get().EvSubsc.Events = eventsSubscReqData.Events
-	appSessCtx.AscReqData.Get().EvSubsc.UsgThres = eventsSubscReqData.UsgThres
-	appSessCtx.AscReqData.Get().EvSubsc.NotifUri = eventsSubscReqData.NotifUri
+	appSessCtx.AscReqData.Get().EvSubsc.SetEvents(eventsSubscReqData.GetEvents())
+	if eventsSubscReqData.HasUsgThres() {
+		appSessCtx.AscReqData.Get().EvSubsc.SetUsgThres(eventsSubscReqData.GetUsgThres())
+	} else {
+		appSessCtx.AscReqData.Get().EvSubsc.UsgThres = nil
+	}
+	if eventsSubscReqData.GetNotifUri() != "" {
+		appSessCtx.AscReqData.Get().EvSubsc.SetNotifUri(eventsSubscReqData.GetNotifUri())
+	} else {
+		appSessCtx.AscReqData.Get().EvSubsc.NotifUri = nil
+	}
 	appSessCtx.EvsNotif = nil
 	// update app Session
 	appSession.EventUri = eventsSubscReqData.GetNotifUri()
@@ -1397,9 +1543,8 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 	resp := models.EventsSubscPutData{
 		EventsSubscReqData: &eventsSubscReqData,
 	}
-	appSessCtx.EvsNotif = &models.EventsNotification{
-		EvSubsUri: eventsSubscReqData.GetNotifUri(),
-	}
+	appSessCtx.EvsNotif = models.NewEventsNotificationWithDefaults()
+	appSessCtx.EvsNotif.SetEvSubsUri(eventsSubscriptionUri(appSessID))
 	// Set Event Subsciption related Data
 	if len(eventSubs) > 0 {
 		if _, exist := eventSubs[models.AFEVENTPCF_PLMN_CHG]; exist {
@@ -1417,11 +1562,11 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 				Event: models.AFEVENTPCF_ACCESS_TYPE_CHANGE,
 			}
 			appSessCtx.EvsNotif.EvNotifs = append(appSessCtx.EvsNotif.EvNotifs, afNotif)
-			appSessCtx.EvsNotif.AccessType = smPolicy.PolicyContext.AccessType
-			appSessCtx.EvsNotif.RatType = smPolicy.PolicyContext.RatType
+			appSessCtx.EvsNotif.SetAccessType(smPolicy.PolicyContext.GetAccessType())
+			appSessCtx.EvsNotif.SetRatType(smPolicy.PolicyContext.GetRatType())
 		}
 	}
-	if appSessCtx.EvsNotif.EvNotifs == nil {
+	if len(appSessCtx.EvsNotif.GetEvNotifs()) == 0 {
 		appSessCtx.EvsNotif = nil
 	}
 
@@ -1432,36 +1577,40 @@ func UpdateEventsSubscContextProcedure(appSessID string, eventsSubscReqData mode
 	// Send Notification to SMF
 	if updataSmPolicy || changed {
 		smPolicyID := fmt.Sprintf("%s-%d", smPolicy.PcfUe.Supi, smPolicy.PolicyContext.PduSessionId)
-		notification := models.SmPolicyNotification{
-			ResourceUri:      openapi.PtrString(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
-			SmPolicyDecision: smPolicy.PolicyDecision,
-		}
-		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(smPolicy.PolicyContext.NotificationUri, &notification)
-		logger.PolicyAuthorizationlog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
+		// A snapshot, not the stored decision: what goes out is marshalled after the lock is
+		// released. Cloned directly because the lock is held here.
+		notified := snapshotForNotification(smPolicy.PolicyDecision)
+		notification := models.NewSmPolicyNotification()
+		notification.SetResourceUri(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID))
+		notification.SetSmPolicyDecision(*notified)
+		notifyURI := smPolicy.PolicyContext.GetNotificationUri()
+		unlockPolicy()
+
+		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(notifyURI, notification)
+		logger.PolicyAuthorizationLog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
 	}
 	if created {
-		locationHeader := fmt.Sprintf("%s/events-subscription",
-			util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSessID))
-		logger.PolicyAuthorizationlog.Debugf("app session Id[%s] Create Subscription", appSessID)
+		locationHeader := eventsSubscriptionUri(appSessID)
+		logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Create Subscription", appSessID)
 		return &resp, locationHeader, http.StatusCreated, nil
-	} else if resp.EventsNotification != nil {
-		logger.PolicyAuthorizationlog.Debugf("app session Id[%s] Modify Subscription", appSessID)
-		return &resp, "", http.StatusOK, nil
-	} else {
-		logger.PolicyAuthorizationlog.Debugf("app session Id[%s] Modify Subscription", appSessID)
-		return &resp, "", http.StatusNoContent, nil
 	}
+	if resp.EventsNotification != nil {
+		logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Modify Subscription", appSessID)
+		return &resp, "", http.StatusOK, nil
+	}
+	logger.PolicyAuthorizationLog.Debugf("app session Id[%s] Modify Subscription", appSessID)
+	return &resp, "", http.StatusNoContent, nil
 }
 
 func SendAppSessionTermination(appSession *pcfContext.AppSessionData, request models.TerminationInfo) {
-	logger.PolicyAuthorizationlog.Debugln("send App Session Termination")
+	logger.PolicyAuthorizationLog.Debugln("send App Session Termination")
 	if appSession == nil {
-		logger.PolicyAuthorizationlog.Warnln("send App Session Termination Error[appSession is nil]")
+		logger.PolicyAuthorizationLog.Warnln("send App Session Termination Error[appSession is nil]")
 		return
 	}
 	uri := appSession.AppSessionContext.AscReqData.Get().GetNotifUri()
 	if uri != "" {
-		request.ResUri = util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSession.AppSessionId)
+		request.SetResUri(util.GetResourceUri(models.SERVICENAME_NPCF_POLICYAUTHORIZATION, appSession.AppSessionId))
 		postAppSessionCallbackJSON(uri, request, "App Session Termination")
 	}
 }
@@ -1471,8 +1620,8 @@ func handleBDTPolicyInd(pcfSelf *pcfContext.PCFContext, appSessCtx *models.AppSe
 	req := appSessCtx.AscReqData
 
 	var requestSuppFeat pcfContext.SupportedFeature
-	if tempRequestSuppFeat, err := pcfContext.NewSupportedFeature(req.Get().SuppFeat); err != nil {
-		logger.PolicyAuthorizationlog.Errorln("sponsored connectivity is disabled by AF")
+	if tempRequestSuppFeat, err := pcfContext.NewSupportedFeature(req.Get().GetSuppFeat()); err != nil {
+		logger.PolicyAuthorizationLog.Errorln("sponsored connectivity is disabled by AF")
 	} else {
 		requestSuppFeat = *tempRequestSuppFeat
 	}
@@ -1482,10 +1631,9 @@ func handleBDTPolicyInd(pcfSelf *pcfContext.PCFContext, appSessCtx *models.AppSe
 		return fmt.Errorf("failed to negotiate supported features: %w", err)
 	}
 
-	respData := models.AppSessionContextRespData{
-		ServAuthInfo: models.SERVAUTHINFO_TP_NOT_KNOWN.Ptr(),
-		SuppFeat:     openapi.PtrString(suppFeat.String()),
-	}
+	respData := models.NewAppSessionContextRespData()
+	respData.SetServAuthInfo(models.SERVAUTHINFO_TP_NOT_KNOWN)
+	respData.SetSuppFeat(suppFeat.String())
 	client := util.GetNudrClient(getDefaultUdrUri(pcfSelf))
 	apiReadIndividualBdtDataRequest := client.IndividualBdtDataDocumentAPI.ReadIndividualBdtData(context.Background(), req.Get().GetBdtRefId())
 	bdtData, resp, err1 := client.IndividualBdtDataDocumentAPI.ReadIndividualBdtDataExecute(apiReadIndividualBdtDataRequest)
@@ -1496,7 +1644,7 @@ func handleBDTPolicyInd(pcfSelf *pcfContext.PCFContext, appSessCtx *models.AppSe
 	} else {
 		defer func() {
 			if rspCloseErr := resp.Body.Close(); rspCloseErr != nil {
-				logger.PolicyAuthorizationlog.Errorf(
+				logger.PolicyAuthorizationLog.Errorf(
 					"ReadIndividualBdtDataExecute response body cannot close: %+v", rspCloseErr)
 			}
 		}()
@@ -1506,21 +1654,26 @@ func handleBDTPolicyInd(pcfSelf *pcfContext.PCFContext, appSessCtx *models.AppSe
 			respData.ServAuthInfo = models.SERVAUTHINFO_TP_EXPIRED.Ptr()
 		}
 	}
-	appSessCtx.AscRespData = &respData
+	appSessCtx.SetAscRespData(*respData)
 	return nil
 }
 
 // provisioning of sponsored connectivity information
+//
+// Called only from postAppSessCtxProcedure and ModAppSessionContextProcedure, both of which
+// hold PolicyMu across the call. This writes the session's stored decision and must not take
+// the lock itself: sync.RWMutex is not reentrant, so acquiring it here would wedge the
+// session for good.
 func handleSponsoredConnectivityInformation(smPolicy *pcfContext.UeSmPolicyData, relatedPccRuleIds map[string]string,
 	aspID, sponID string, sponStatus models.SponsoringStatus, umData *models.UsageMonitoringData,
 	updateSMpolicy *bool,
 ) error {
 	if sponStatus == models.SPONSORINGSTATUS_SPONSOR_DISABLED {
-		logger.PolicyAuthorizationlog.Debugln("sponsored connectivity is disabled by AF")
+		logger.PolicyAuthorizationLog.Debugln("sponsored connectivity is disabled by AF")
 		umID := util.GetUmId(aspID, sponID)
 		for _, pccRuleID := range relatedPccRuleIds {
 			pccRule := smPolicy.PolicyDecision.PccRules[pccRuleID]
-			for _, chgID := range pccRule.RefChgData {
+			for _, chgID := range pccRule.GetRefChgData() {
 				// disables sponsoring a service
 				chgData := smPolicy.PolicyDecision.ChgDecs[chgID]
 				if chgData.GetAppSvcProvId() == aspID && chgData.GetSponsorId() == sponID {
@@ -1531,7 +1684,7 @@ func handleSponsoredConnectivityInformation(smPolicy *pcfContext.UeSmPolicyData,
 					*updateSMpolicy = true
 				}
 			}
-			if pccRule.RefUmData != nil {
+			if pccRule.HasRefUmData() {
 				pccRule.RefUmData = nil
 				smPolicy.PolicyDecision.PccRules[pccRuleID] = pccRule
 			}
@@ -1551,11 +1704,9 @@ func handleSponsoredConnectivityInformation(smPolicy *pcfContext.UeSmPolicyData,
 		chgID := util.GetChgId(smPolicy.ChargingIdGenarator)
 		for _, pccRuleID := range relatedPccRuleIds {
 			pccRule := smPolicy.PolicyDecision.PccRules[pccRuleID]
-			chgData := models.ChargingData{
-				ChgId: chgID,
-			}
-			if pccRule.RefChgData != nil {
-				chgID := pccRule.RefChgData[0]
+			chgData := models.NewChargingData(chgID)
+			if pccRule.HasRefChgData() {
+				chgID := pccRule.GetRefChgData()[0]
 				chgData = smPolicy.PolicyDecision.ChgDecs[chgID]
 			} else {
 				chgIDUsed = true
@@ -1565,14 +1716,14 @@ func handleSponsoredConnectivityInformation(smPolicy *pcfContext.UeSmPolicyData,
 			// If it is required, it shall perform the authorizations based on sponsored data connectivity profiles.
 			// If the authorization fails, the PCF shall send HTTP "403 Forbidden" with the "cause" attribute set to
 			// "UNAUTHORIZED_SPONSORED_DATA_CONNECTIVITY"
-			pccRule.RefChgData = []string{chgData.ChgId}
-			chgData.ReportingLevel = *models.NewNullableReportingLevel(models.REPORTINGLEVEL_SPON_CON_LEVEL.Ptr())
+			pccRule.SetRefChgData([]string{chgData.ChgId})
+			chgData.ReportingLevel.Set(models.REPORTINGLEVEL_SPON_CON_LEVEL.Ptr())
 			chgData.SetSponsorId(sponID)
 			chgData.SetAppSvcProvId(aspID)
 			if umData != nil {
-				pccRule.RefUmData = []string{umData.UmId}
+				pccRule.SetRefUmData([]string{umData.UmId})
 			}
-			util.SetPccRuleRelatedData(smPolicy.PolicyDecision, &pccRule, nil, nil, &chgData, umData)
+			util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, nil, nil, chgData, umData)
 			*updateSMpolicy = true
 		}
 		if chgIDUsed {
@@ -1583,7 +1734,7 @@ func handleSponsoredConnectivityInformation(smPolicy *pcfContext.UeSmPolicyData,
 	return nil
 }
 
-func getMaxPrecedence(pccRules map[string]models.PccRule) (maxVaule int32) {
+func getMaxPrecedence(pccRules map[string]*models.PccRule) (maxVaule int32) {
 	maxVaule = 0
 	for _, rule := range pccRules {
 		if rule.GetPrecedence() > maxVaule {
@@ -1593,7 +1744,7 @@ func getMaxPrecedence(pccRules map[string]models.PccRule) (maxVaule int32) {
 	return
 }
 
-func getMaxPccRuleIdNum(pccRules map[string]models.PccRule) int32 {
+func getMaxPccRuleIdNum(pccRules map[string]*models.PccRule) int32 {
 	var maxVal int32
 	foundNumericID := false
 	for id := range pccRules {
@@ -1698,7 +1849,7 @@ func getFlowInfos(subComp *models.MediaSubComponent) ([]models.FlowInformation, 
 		statusUsage[models.FLOWDIRECTIONRM_DOWNLINK] = false
 		statusUsage[models.FLOWDIRECTIONRM_UPLINK] = false
 	}
-	for _, desc := range subComp.FDescs {
+	for _, desc := range subComp.GetFDescs() {
 		flowDesc, flowDir, err := flowDescFromN5toN7(desc)
 		if err != nil {
 			return nil, err
@@ -1736,8 +1887,8 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 	var ulExist bool
 	updatedQosData := qosData
 	if comp.GetFStatus() == models.FLOWSTATUS_REMOVED {
-		updatedQosData.MaxbrDl = *openapi.NewNullableString(openapi.PtrString(""))
-		updatedQosData.MaxbrUl = *openapi.NewNullableString(openapi.PtrString(""))
+		updatedQosData.SetMaxbrDl("")
+		updatedQosData.SetMaxbrUl("")
 		return updatedQosData, ulExist, dlExist
 	}
 	maxBwUl := 0.0
@@ -1745,10 +1896,10 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 	minBwUl := 0.0
 	minBwDl := 0.0
 	for _, subsComp := range comp.GetMedSubComps() {
-		for _, flow := range subsComp.FDescs {
+		for _, flow := range subsComp.GetFDescs() {
 			_, dir, err := flowDescFromN5toN7(flow)
 			if err != nil {
-				logger.PolicyAuthorizationlog.Errorf(
+				logger.PolicyAuthorizationLog.Errorf(
 					"flowDescFromN5toN7 error in updateQosInMedComp: %+v", err)
 			}
 			both := false
@@ -1762,7 +1913,7 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 					if comp.GetMarBwUl() != "" {
 						bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						maxBwUl += bwUl
@@ -1770,7 +1921,7 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 					if comp.GetMirBwUl() != "" {
 						bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwUl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						minBwUl += bwUl
@@ -1781,7 +1932,7 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 					if comp.GetMarBwDl() != "" {
 						bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						maxBwDl += bwDl
@@ -1789,7 +1940,7 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 					if comp.GetMirBwDl() != "" {
 						bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwDl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						minBwDl += bwDl
@@ -1801,14 +1952,14 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 					if subsComp.GetMarBwUl() != "" {
 						bwUl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwUl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						maxBwUl += bwUl
 					} else if comp.GetMarBwUl() != "" {
 						bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						maxBwUl += (0.05 * bwUl)
@@ -1819,14 +1970,14 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 					if subsComp.GetMarBwDl() != "" {
 						bwDl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwDl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						maxBwDl += bwDl
 					} else if comp.GetMarBwDl() != "" {
 						bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
 						if err != nil {
-							logger.PolicyAuthorizationlog.Errorf(
+							logger.PolicyAuthorizationLog.Errorf(
 								"pcfContext ConvertBitRateToKbps error in updateQosInMedComp: %+v", err)
 						}
 						maxBwDl += (0.05 * bwDl)
@@ -1837,25 +1988,25 @@ func updateQosInMedComp(qosData models.QosData, comp *models.MediaComponent) (mo
 	}
 	// update Downlink MBR
 	if maxBwDl == 0.0 {
-		updatedQosData.MaxbrDl = *openapi.NewNullableString(openapi.PtrString(comp.GetMarBwDl()))
+		updatedQosData.SetMaxbrDl(comp.GetMarBwDl())
 	} else {
-		updatedQosData.MaxbrDl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(maxBwDl)))
+		updatedQosData.SetMaxbrDl(pcfContext.ConvertBitRateToString(maxBwDl))
 	}
 	// update Uplink MBR
 	if maxBwUl == 0.0 {
-		updatedQosData.MaxbrUl = *openapi.NewNullableString(openapi.PtrString(comp.GetMarBwUl()))
+		updatedQosData.SetMaxbrUl(comp.GetMarBwUl())
 	} else {
-		updatedQosData.MaxbrUl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(maxBwUl)))
+		updatedQosData.SetMaxbrUl(pcfContext.ConvertBitRateToString(maxBwUl))
 	}
 	// if gbr == 0 then assign gbr = mbr
 
 	// update Downlink GBR
 	if minBwDl != 0.0 {
-		updatedQosData.GbrDl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(minBwDl)))
+		updatedQosData.SetGbrDl(pcfContext.ConvertBitRateToString(minBwDl))
 	}
 	// update Uplink GBR
 	if minBwUl != 0.0 {
-		updatedQosData.GbrUl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(minBwUl)))
+		updatedQosData.SetGbrUl(pcfContext.ConvertBitRateToString(minBwUl))
 	}
 	return updatedQosData, ulExist, dlExist
 }
@@ -1865,8 +2016,8 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 ) (updatedQosData models.QosData, ulExist, dlExist bool) {
 	updatedQosData = *qosData
 	if comp.GetFStatus() == models.FLOWSTATUS_REMOVED {
-		updatedQosData.MaxbrDl = *openapi.NewNullableString(openapi.PtrString(""))
-		updatedQosData.MaxbrUl = *openapi.NewNullableString(openapi.PtrString(""))
+		updatedQosData.SetMaxbrDl("")
+		updatedQosData.SetMaxbrUl("")
 		return updatedQosData, false, false
 	}
 	maxBwUl := 0.0
@@ -1876,7 +2027,7 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 	for _, flow := range subsComp.FDescs {
 		_, dir, err := flowDescFromN5toN7(flow)
 		if err != nil {
-			logger.PolicyAuthorizationlog.Errorf(
+			logger.PolicyAuthorizationLog.Errorf(
 				"flowDescFromN5toN7 error in updateQosInMedSubComp: %+v", err)
 		}
 		both := false
@@ -1890,7 +2041,7 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 				if comp.GetMarBwUl() != "" {
 					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					maxBwUl += bwUl
@@ -1898,7 +2049,7 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 				if comp.GetMirBwUl() != "" {
 					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwUl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					minBwUl += bwUl
@@ -1909,7 +2060,7 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 				if comp.GetMarBwDl() != "" {
 					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					maxBwDl += bwDl
@@ -1917,7 +2068,7 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 				if comp.GetMirBwDl() != "" {
 					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMirBwDl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					minBwDl += bwDl
@@ -1929,14 +2080,14 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 				if subsComp.GetMarBwUl() != "" {
 					bwUl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwUl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					maxBwUl += bwUl
 				} else if comp.GetMarBwUl() != "" {
 					bwUl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwUl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					maxBwUl += (0.05 * bwUl)
@@ -1947,14 +2098,14 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 				if subsComp.GetMarBwDl() != "" {
 					bwDl, err := pcfContext.ConvertBitRateToKbps(subsComp.GetMarBwDl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					maxBwDl += bwDl
 				} else if comp.GetMarBwDl() != "" {
 					bwDl, err := pcfContext.ConvertBitRateToKbps(comp.GetMarBwDl())
 					if err != nil {
-						logger.PolicyAuthorizationlog.Errorf(
+						logger.PolicyAuthorizationLog.Errorf(
 							"pcfContext ConvertBitRateToKbps error in updateQosInMedSubComp: %+v", err)
 					}
 					maxBwDl += (0.05 * bwDl)
@@ -1965,24 +2116,24 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 
 	// update Downlink MBR
 	if maxBwDl == 0.0 {
-		updatedQosData.MaxbrDl = *openapi.NewNullableString(openapi.PtrString(comp.GetMarBwDl()))
+		updatedQosData.SetMaxbrDl(comp.GetMarBwDl())
 	} else {
-		updatedQosData.MaxbrDl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(maxBwDl)))
+		updatedQosData.SetMaxbrDl(pcfContext.ConvertBitRateToString(maxBwDl))
 	}
 	// update Uplink MBR
 	if maxBwUl == 0.0 {
-		updatedQosData.MaxbrUl = *openapi.NewNullableString(openapi.PtrString(comp.GetMarBwUl()))
+		updatedQosData.SetMaxbrUl(comp.GetMarBwUl())
 	} else {
-		updatedQosData.MaxbrUl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(maxBwUl)))
+		updatedQosData.SetMaxbrUl(pcfContext.ConvertBitRateToString(maxBwUl))
 	}
 	// if gbr == 0 then assign gbr = mbr
 	// update Downlink GBR
 	if minBwDl != 0.0 {
-		updatedQosData.GbrDl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(minBwDl)))
+		updatedQosData.SetGbrDl(pcfContext.ConvertBitRateToString(minBwDl))
 	}
 	// update Uplink GBR
 	if minBwUl != 0.0 {
-		updatedQosData.GbrUl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(minBwUl)))
+		updatedQosData.SetGbrUl(pcfContext.ConvertBitRateToString(minBwUl))
 	}
 	return updatedQosData, ulExist, dlExist
 }
@@ -2006,7 +2157,7 @@ func removeMediaComp(appSession *pcfContext.AppSessionData, compN string) {
 				pccRuleID := idMaps[key]
 				err := smPolicy.RemovePccRule(pccRuleID, nil)
 				if err != nil {
-					logger.PolicyAuthorizationlog.Warnln(err.Error())
+					logger.PolicyAuthorizationLog.Warnln(err.Error())
 				}
 				delete(appSession.RelatedPccRuleIds, key)
 				delete(appSession.PccRuleIdMapToCompId, pccRuleID)
@@ -2015,7 +2166,7 @@ func removeMediaComp(appSession *pcfContext.AppSessionData, compN string) {
 			pccRuleID := idMaps[compN]
 			err := smPolicy.RemovePccRule(pccRuleID, nil)
 			if err != nil {
-				logger.PolicyAuthorizationlog.Warnln(err.Error())
+				logger.PolicyAuthorizationLog.Warnln(err.Error())
 			}
 			delete(appSession.RelatedPccRuleIds, compN)
 			delete(appSession.PccRuleIdMapToCompId, pccRuleID)
@@ -2070,50 +2221,27 @@ func extractUmData(umID string, eventSubs map[models.AfEventPcf]models.AfNotifMe
 	return
 }
 
+// modifyRemainBitRate settles a flow's guaranteed rates against the session's remaining budget.
+//
+// Called only from postAppSessCtxProcedure, ModAppSessionContextProcedure and
+// handleCombinedMediaSubComponents, all of which hold PolicyMu across the call. It writes the
+// budget the field's contract puts under that lock and must not take it itself: sync.RWMutex is
+// not reentrant.
 func modifyRemainBitRate(smPolicy *pcfContext.UeSmPolicyData, qosData *models.QosData,
 	ulExist, dlExist bool,
 ) *models.ProblemDetails {
-	// if request GBR == 0, qos GBR = MBR
-	// if request GBR > remain GBR, qos GBR = remain GBR
-	if ulExist {
-		if qosData.GetGbrUl() == "" {
-			// err = pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrUL, qosData.MaxbrUl)
-			if err := pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrUL, qosData.GetMaxbrUl()); err != nil {
-				qosData.GbrUl = *openapi.NewNullableString(openapi.PtrString(pcfContext.DecreaseRamainBitRateToZero(smPolicy.RemainGbrUL)))
-			} else {
-				qosData.GbrUl = qosData.MaxbrUl
-			}
-		} else {
-			// err = pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrUL, qosData.GbrUl)
-			if err := pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrUL, qosData.GetGbrUl()); err != nil {
-				problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-				// sendProblemDetail(httpChannel, err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-				return problemDetail
-			}
-		}
-	}
-	if dlExist {
-		if qosData.GetGbrDl() == "" {
-			// err = pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrDL, qosData.MaxbrDl)
-			if err := pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrDL, qosData.GetMaxbrDl()); err != nil {
-				qosData.GbrDl = *openapi.NewNullableString(openapi.PtrString(pcfContext.DecreaseRamainBitRateToZero(smPolicy.RemainGbrDL)))
-			} else {
-				qosData.GbrDl = qosData.MaxbrDl
-			}
-		} else {
-			// err = pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrDL, qosData.GbrDl)
-			if err := pcfContext.DecreaseRamainBitRate(smPolicy.RemainGbrDL, qosData.GetGbrDl()); err != nil {
-				// if Policy failed, revert remain GBR to original GBR
-				pcfContext.IncreaseRamainBitRate(smPolicy.RemainGbrUL, *qosData.GbrUl.Get())
-				problemDetail := util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-				// sendProblemDetail(httpChannel, err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
-				return problemDetail
-			}
-		}
+	// The budget arithmetic and the ledger write are one transaction in the context package; see
+	// DebitForAuthorizedQos. Every caller here holds the session's PolicyMu across it.
+	if err := smPolicy.DebitForAuthorizedQos(qosData, ulExist, dlExist); err != nil {
+		return util.GetProblemDetail(err.Error(), util.REQUESTED_SERVICE_NOT_AUTHORIZED)
 	}
 	return nil
 }
 
+// Called only from postAppSessCtxProcedure and ModAppSessionContextProcedure, both of which
+// hold PolicyMu across the call. This writes the session's stored decision and must not take
+// the lock itself: sync.RWMutex is not reentrant, so acquiring it here would wedge the
+// session for good.
 func provisioningOfTrafficRoutingInfo(smPolicy *pcfContext.UeSmPolicyData, appID string,
 	routeReq *models.AfRoutingRequirement, fStatus models.FlowStatus,
 ) *models.PccRule {
@@ -2123,49 +2251,61 @@ func provisioningOfTrafficRoutingInfo(smPolicy *pcfContext.UeSmPolicyData, appID
 	// TODO : handle temporal or spatial validity
 	_, existingPccRule, found := util.GetPccRuleByAfAppId(smPolicy.PolicyDecision.PccRules, appID)
 	if found {
-		pccRule = &existingPccRule
+		pccRule = existingPccRule
 		// Update TcData
 		var tcID string
-		if len(pccRule.RefTcData) > 0 {
+		if len(pccRule.GetRefTcData()) > 0 {
 			// 1 PCC rule only supports 1 TrafficControlData
 			// TODO: 1 PCC rule supports multiple TrafficControlData
 			// Re-use the original tcID
-			tcID = pccRule.RefTcData[0]
-			if smPolicy.PolicyDecision.TraffContDecs == nil {
-				logger.PolicyAuthorizationlog.Errorf("TraffContDecs is nil, tcID[%s]", tcID)
+			tcID = pccRule.GetRefTcData()[0]
+			if !smPolicy.PolicyDecision.HasTraffContDecs() {
+				logger.PolicyAuthorizationLog.Errorf("TraffContDecs is nil, tcID[%s]", tcID)
 				tcData = util.CreateTcData(0, tcID, fStatus)
 			} else {
 				if data, exists := (*smPolicy.PolicyDecision.TraffContDecs)[tcID]; exists {
-					tcData = &data
+					tcData = data
 				} else {
-					logger.PolicyAuthorizationlog.Errorf("TraffContDecs[%s] not found", tcID)
+					logger.PolicyAuthorizationLog.Errorf("TraffContDecs[%s] not found", tcID)
 					tcData = util.CreateTcData(0, tcID, fStatus)
 				}
 			}
 		} else {
 			// tcID's number equals to pccRuleID's number
-			tcID = strings.ReplaceAll(pccRule.PccRuleId, "PccRule", "Tc")
+			tcID = strings.ReplaceAll(pccRule.GetPccRuleId(), "PccRule", "Tc")
 			tcData = util.CreateTcData(0, tcID, fStatus)
-			pccRule.RefTcData = []string{tcID}
+			pccRule.SetRefTcData([]string{tcID})
 		}
-		tcData.RouteToLocs = routeReq.RouteToLocs
-		tcData.UpPathChgEvent = routeReq.UpPathChgSub
-		pccRule.AppReloc = routeReq.AppReloc
+		tcData.SetRouteToLocs(routeReq.GetRouteToLocs())
+		if routeReq.HasUpPathChgSub() {
+			tcData.SetUpPathChgEvent(routeReq.GetUpPathChgSub())
+		} else {
+			tcData.UnsetUpPathChgEvent()
+		}
+		if routeReq.HasAppReloc() {
+			pccRule.SetAppReloc(routeReq.GetAppReloc())
+		} else {
+			pccRule.AppReloc = nil
+		}
 		util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, tcData, nil, nil, nil)
-		logger.PolicyAuthorizationlog.Infof("update Traffic Control Data[%s] in PCC rule[%s]",
-			tcID, pccRule.PccRuleId)
+		logger.PolicyAuthorizationLog.Infof("update Traffic Control Data[%s] in PCC rule[%s]",
+			tcID, pccRule.GetPccRuleId())
 	} else {
 		// Create a Pcc Rule if afappID dose not match any pcc rule
-		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.PccRules)
+		maxPrecedence := getMaxPrecedence(smPolicy.PolicyDecision.GetPccRules())
 		pccRule = util.CreatePccRule(smPolicy.PccRuleIdGenarator, maxPrecedence+1, nil, appID)
 		tcData = util.CreateTcData(smPolicy.PccRuleIdGenarator, "", fStatus)
-		tcData.RouteToLocs = routeReq.RouteToLocs
-		tcData.UpPathChgEvent = routeReq.UpPathChgSub
-		pccRule.RefTcData = []string{tcData.TcId}
+		tcData.SetRouteToLocs(routeReq.GetRouteToLocs())
+		if routeReq.HasUpPathChgSub() {
+			tcData.SetUpPathChgEvent(routeReq.GetUpPathChgSub())
+		} else {
+			tcData.UnsetUpPathChgEvent()
+		}
+		pccRule.SetRefTcData([]string{tcData.GetTcId()})
 		util.SetPccRuleRelatedData(smPolicy.PolicyDecision, pccRule, tcData, nil, nil, nil)
 		smPolicy.PccRuleIdGenarator++
-		logger.PolicyAuthorizationlog.Infof("create PCC rule[%s] with new Traffic Control Data[%s]",
-			pccRule.PccRuleId, tcData.TcId)
+		logger.PolicyAuthorizationLog.Infof("create PCC rule[%s] with new Traffic Control Data[%s]",
+			pccRule.GetPccRuleId(), tcData.GetTcId())
 	}
 	return pccRule
 }

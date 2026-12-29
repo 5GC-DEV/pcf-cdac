@@ -19,15 +19,22 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/Nnrf_NFDiscovery"
-	"github.com/omec-project/openapi/v2/models"
-	"github.com/omec-project/openapi/v2/utils"
+	"github.com/5GC-DEV/openapi-cdac/v2/Nnrf_NFDiscovery"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/utils"
 	"github.com/omec-project/pcf/consumer"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/factory"
+	"github.com/omec-project/pcf/logger"
 	"github.com/omec-project/pcf/producer"
 	"github.com/omec-project/pcf/service"
+)
+
+const (
+	testNfTypeUDR           = "UDR"
+	testNfStatusRegistered  = "REGISTERED"
+	testHTTPProto10         = "HTTP/1.0"
+	testEventNfDeregistered = "NF_DEREGISTERED"
 )
 
 var (
@@ -48,7 +55,7 @@ func setupTest() {
 		64435000111: "64435 Mbps",
 	}
 	if err := factory.InitConfigFactory("../pcftests/pcfcfg.yaml"); err != nil {
-		fmt.Printf("could not InitConfigFactory: %+v", err)
+		logger.CfgLog.Fatalf("could not InitConfigFactory: %+v", err)
 	}
 }
 
@@ -65,15 +72,13 @@ func TestGetUDRUri(t *testing.T) {
 	callCountSendNfDiscovery := 0
 	origNRFCacheSearchNFInstances := consumer.NRFCacheSearchNFInstances
 	origSendNfDiscoveryToNrf := consumer.SendNfDiscoveryToNrf
+	udrInfo := models.NewUdrInfo()
+	udrInfo.SetSupportedDataSets([]models.DataSetId{models.DATASETID_SUBSCRIPTION})
 	udrProfile1 := models.NFProfileDiscovery{
-		UdrInfo: &models.UdrInfo{
-			SupportedDataSets: []models.DataSetId{
-				models.DATASETID_SUBSCRIPTION,
-			},
-		},
+		UdrInfo:      udrInfo,
 		NfInstanceId: nfInstanceID,
-		NfType:       "UDR",
-		NfStatus:     "REGISTERED",
+		NfType:       testNfTypeUDR,
+		NfStatus:     testNfStatusRegistered,
 	}
 	udrUri1 := "https://10.0.13.1:8090"
 	udrUri2 := "https://20.20.13.1:8090"
@@ -89,30 +94,28 @@ func TestGetUDRUri(t *testing.T) {
 			},
 			Scheme:          "https",
 			NfServiceStatus: models.NFSERVICESTATUS_REGISTERED,
-			ApiPrefix:       openapi.PtrString(udrUri1),
+			ApiPrefix:       new(udrUri1),
 			IpEndPoints: []models.IpEndPoint{
 				{
-					Ipv4Address: openapi.PtrString("10.0.13.1"),
+					Ipv4Address: new("10.0.13.1"),
 					Transport:   models.TRANSPORTPROTOCOL_TCP.Ptr(),
-					Port:        openapi.PtrInt32(8090),
+					Port:        new(int32(8090)),
 				},
 			},
 		},
 	}
-	udrProfile1.NfServices = services1
+	udrProfile1.SetNfServices(services1)
 	nfInstances1 := []models.NFProfileDiscovery{
 		udrProfile1,
 	}
 	searchResult1 := models.NewSearchResult(7, nfInstances1)
+	udrInfo2 := models.NewUdrInfo()
+	udrInfo2.SetSupportedDataSets([]models.DataSetId{models.DATASETID_SUBSCRIPTION})
 	udrProfile2 := models.NFProfileDiscovery{
-		UdrInfo: &models.UdrInfo{
-			SupportedDataSets: []models.DataSetId{
-				models.DATASETID_SUBSCRIPTION,
-			},
-		},
+		UdrInfo:      udrInfo2,
 		NfInstanceId: "9999-4343-43-434-343",
-		NfType:       "UDR",
-		NfStatus:     "REGISTERED",
+		NfType:       testNfTypeUDR,
+		NfStatus:     testNfStatusRegistered,
 	}
 	services2 := []models.NFService{
 		{
@@ -126,17 +129,17 @@ func TestGetUDRUri(t *testing.T) {
 			},
 			Scheme:          "https",
 			NfServiceStatus: models.NFSERVICESTATUS_REGISTERED,
-			ApiPrefix:       openapi.PtrString(udrUri2),
+			ApiPrefix:       new(udrUri2),
 			IpEndPoints: []models.IpEndPoint{
 				{
-					Ipv4Address: openapi.PtrString("10.0.13.1"),
+					Ipv4Address: new("10.0.13.1"),
 					Transport:   models.TRANSPORTPROTOCOL_TCP.Ptr(),
-					Port:        openapi.PtrInt32(8090),
+					Port:        new(int32(8090)),
 				},
 			},
 		},
 	}
-	udrProfile2.NfServices = services2
+	udrProfile2.SetNfServices(services2)
 	nfInstances2 := []models.NFProfileDiscovery{
 		udrProfile2,
 	}
@@ -205,15 +208,13 @@ func TestGetUDRUri(t *testing.T) {
 
 func TestCreateSubscriptionSuccess(t *testing.T) {
 	t.Logf("test cases for CreateSubscription")
+	udrInfo := models.NewUdrInfo()
+	udrInfo.SetSupportedDataSets([]models.DataSetId{models.DATASETID_SUBSCRIPTION})
 	udrProfile := models.NFProfileDiscovery{
-		UdrInfo: &models.UdrInfo{
-			SupportedDataSets: []models.DataSetId{
-				models.DATASETID_SUBSCRIPTION,
-			},
-		},
+		UdrInfo:      udrInfo,
 		NfInstanceId: nfInstanceID,
-		NfType:       "UDR",
-		NfStatus:     "REGISTERED",
+		NfType:       testNfTypeUDR,
+		NfStatus:     testNfStatusRegistered,
 	}
 	nfInstances := []models.NFProfileDiscovery{
 		udrProfile,
@@ -224,7 +225,7 @@ func TestCreateSubscriptionSuccess(t *testing.T) {
 	httpResponse := http.Response{
 		Status:     "200 OK",
 		StatusCode: 200,
-		Proto:      "HTTP/1.0",
+		Proto:      testHTTPProto10,
 		ProtoMajor: 1,
 		ProtoMinor: 0,
 		Body:       stringReadCloser,
@@ -279,7 +280,7 @@ func TestCreateSubscriptionSuccess(t *testing.T) {
 	}
 	for i := range parameters {
 		t.Run(fmt.Sprintf("CreateSubscription testname %v result %v", parameters[i].testName, parameters[i].result), func(t *testing.T) {
-			_, err := consumer.SendNfDiscoveryToNrf(context.Background(), "testNRFUri", "UDR", "PCF", param)
+			_, err := consumer.SendNfDiscoveryToNrf(context.Background(), "testNRFUri", testNfTypeUDR, "PCF", param)
 			val, _ := pcfContext.PCF_Self().NfStatusSubscriptions.Load(parameters[i].nfInstanceId)
 			if val != parameters[i].subscriptionId {
 				t.Errorf("Subscription ID mismatch. got = %v, want = %v (Correct Subscription ID is not stored in the PCF context)",
@@ -300,15 +301,13 @@ func TestCreateSubscriptionSuccess(t *testing.T) {
 
 func TestCreateSubscriptionFail(t *testing.T) {
 	t.Logf("test cases for CreateSubscription")
+	udrInfo := models.NewUdrInfo()
+	udrInfo.SetSupportedDataSets([]models.DataSetId{models.DATASETID_SUBSCRIPTION})
 	udrProfile := models.NFProfileDiscovery{
-		UdrInfo: &models.UdrInfo{
-			SupportedDataSets: []models.DataSetId{
-				models.DATASETID_SUBSCRIPTION,
-			},
-		},
+		UdrInfo:      udrInfo,
 		NfInstanceId: "84343-4343-43-434-343",
-		NfType:       "UDR",
-		NfStatus:     "REGISTERED",
+		NfType:       testNfTypeUDR,
+		NfStatus:     testNfStatusRegistered,
 	}
 	nfInstances := []models.NFProfileDiscovery{
 		udrProfile,
@@ -324,7 +323,7 @@ func TestCreateSubscriptionFail(t *testing.T) {
 	httpResponseTemporaryDirect := http.Response{
 		Status:     "307 Temporary Direct",
 		StatusCode: 307,
-		Proto:      "HTTP/1.0",
+		Proto:      testHTTPProto10,
 		ProtoMajor: 1,
 		ProtoMinor: 0,
 		Body:       stringReadCloser,
@@ -332,7 +331,7 @@ func TestCreateSubscriptionFail(t *testing.T) {
 	httpResponseSuccess := http.Response{
 		Status:     "200 OK",
 		StatusCode: 200,
-		Proto:      "HTTP/1.0",
+		Proto:      testHTTPProto10,
 		ProtoMajor: 1,
 		ProtoMinor: 0,
 		Body:       stringReadCloser,
@@ -382,24 +381,24 @@ func TestCreateSubscriptionFail(t *testing.T) {
 			httpResponseSuccess,
 			nil,
 			nil,
-			fmt.Errorf("SendCreateSubscription to NRF failed: %s", utils.CauseServerError),
+			nil,
 			serverErrorProblem,
 			emptyNrfSubscriptionData,
 			searchResult,
 			"NF instances are found in Store Api subscription but create subscription reports problem",
-			"Subscription request is sent but problem is reported",
+			"Subscription request problem is logged but discovery still succeeds",
 			1,
 		},
 		{
 			httpResponseSuccess,
 			nil,
 			errors.New("SendCreateSubscription request failed"),
-			errors.New("SendCreateSubscription request failed"),
+			nil,
 			nil,
 			emptyNrfSubscriptionData,
 			searchResult,
 			"NF instances are found in Store Api subscription but create subscription reports error",
-			"Subscription request is sent but error is reported",
+			"Subscription request error is logged but discovery still succeeds",
 			1,
 		},
 		{
@@ -427,7 +426,7 @@ func TestCreateSubscriptionFail(t *testing.T) {
 				callCountSendCreateSubscription++
 				return parameters[i].nrfSubscriptionData, parameters[i].subscriptionProblem, parameters[i].subscriptionError
 			}
-			_, err := consumer.SendNfDiscoveryToNrf(context.Background(), "testNRFUri", "UDR", "PCF", param)
+			_, err := consumer.SendNfDiscoveryToNrf(context.Background(), "testNRFUri", testNfTypeUDR, "PCF", param)
 			val, _ := pcfContext.PCF_Self().NfStatusSubscriptions.Load(udrProfile.NfInstanceId)
 			if val != parameters[i].expectedSubscriptionId {
 				t.Errorf("Subscription ID mismatch. got = %v, want = %v (Correct Subscription ID is not stored in the PCF context)",
@@ -468,14 +467,12 @@ func TestNfSubscriptionStatusNotify(t *testing.T) {
 		callCountNRFCacheRemoveNfProfileFromNrfCache++
 		return true
 	}
+	udrInfo := models.NewUdrInfo()
+	udrInfo.SetSupportedDataSets([]models.DataSetId{models.DATASETID_SUBSCRIPTION})
 	udrProfile := models.NotificationDataAllOfNfProfile{
-		UdrInfo: &models.UdrInfo{
-			SupportedDataSets: []models.DataSetId{
-				models.DATASETID_SUBSCRIPTION,
-			},
-		},
+		UdrInfo:      udrInfo,
 		NfInstanceId: nfInstanceID,
-		NfType:       "UDR",
+		NfType:       testNfTypeUDR,
 		NfStatus:     "DEREGISTERED",
 	}
 	badRequestProblem := utils.ProblemDetailsMandatoryIeMissing("Missing IE [Event]/[NfInstanceUri] in NotificationData")
@@ -498,7 +495,7 @@ func TestNfSubscriptionStatusNotify(t *testing.T) {
 			nfInstanceID,
 			nfInstanceID,
 			subscriptionID,
-			"NF_DEREGISTERED",
+			testEventNfDeregistered,
 			1,
 			1,
 			true,
@@ -510,7 +507,7 @@ func TestNfSubscriptionStatusNotify(t *testing.T) {
 			nfInstanceID,
 			"",
 			"",
-			"NF_DEREGISTERED",
+			testEventNfDeregistered,
 			0,
 			1,
 			true,
@@ -522,7 +519,7 @@ func TestNfSubscriptionStatusNotify(t *testing.T) {
 			nfInstanceID,
 			nfInstanceID,
 			subscriptionID,
-			"NF_DEREGISTERED",
+			testEventNfDeregistered,
 			1,
 			0,
 			false,
@@ -546,7 +543,7 @@ func TestNfSubscriptionStatusNotify(t *testing.T) {
 			nfInstanceID,
 			nfInstanceID,
 			subscriptionID,
-			"NF_DEREGISTERED",
+			testEventNfDeregistered,
 			1,
 			1,
 			true,
@@ -558,7 +555,7 @@ func TestNfSubscriptionStatusNotify(t *testing.T) {
 			"",
 			"",
 			subscriptionID,
-			"NF_DEREGISTERED",
+			testEventNfDeregistered,
 			0,
 			0,
 			true,

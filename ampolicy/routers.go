@@ -23,10 +23,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/5GC-DEV/openapi-cdac/v2/utils"
+	utilLogger "github.com/5GC-DEV/util-cdac/logger"
 	"github.com/gin-gonic/gin"
-	"github.com/omec-project/openapi/v2/utils"
 	"github.com/omec-project/pcf/logger"
-	utilLogger "github.com/omec-project/util/logger"
 )
 
 // Route is the information for every URI.

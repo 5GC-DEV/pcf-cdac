@@ -1,8 +1,8 @@
+// Copyright (C) 2026 Intel Corporation
+// SPDX-FileCopyrightText: 2024 Canonical Ltd.
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
-// SPDX-FileCopyrightText: 2024 Canonical Ltd.
 // SPDX-License-Identifier: Apache-2.0
-//
 
 package consumer
 
@@ -11,9 +11,10 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/omec-project/openapi/v2/Nnrf_NFDiscovery"
-	"github.com/omec-project/openapi/v2/models"
-	nrfCache "github.com/omec-project/openapi/v2/nrfcache"
+	"github.com/5GC-DEV/openapi-cdac/v2/Nnrf_NFDiscovery"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	nrfCache "github.com/5GC-DEV/openapi-cdac/v2/nrfcache"
+	"github.com/5GC-DEV/openapi-cdac/v2/nrfclient"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/logger"
 	"github.com/omec-project/pcf/util"
@@ -59,13 +60,7 @@ var SendSearchNFInstances = func(nrfUri string, targetNfType, requestNfType mode
 
 var SendNfDiscoveryToNrf = func(ctx context.Context, nrfUri string, targetNfType, requestNfType models.NFType, param Nnrf_NFDiscovery.ApiSearchNFInstancesRequest,
 ) (*models.SearchResult, error) {
-	configuration := Nnrf_NFDiscovery.NewConfiguration()
-	serverConfig := &configuration.Servers[0]
-	if apiRootVar, exists := serverConfig.Variables["apiRoot"]; exists {
-		apiRootVar.DefaultValue = nrfUri
-		serverConfig.Variables["apiRoot"] = apiRootVar
-	}
-	client := Nnrf_NFDiscovery.NewAPIClient(configuration)
+	client := nrfclient.NewNFDiscoveryClient(nrfUri)
 
 	if param.ApiService == nil {
 		param = client.NFInstancesStoreAPI.SearchNFInstances(ctx)
@@ -104,41 +99,27 @@ func executeNfDiscoveryRequest(
 	}
 
 	pcfSelf := pcfContext.PCF_Self()
-	var nrfSubData *models.SubscriptionData
-	var problemDetails *models.ProblemDetails
-	var subscriptionErr error
 	for _, nfProfile := range result.NfInstances {
 		// checking whether the PCF subscribed to this target nfinstanceid or not
 		if _, ok := pcfSelf.NfStatusSubscriptions.Load(nfProfile.NfInstanceId); !ok {
 			nfInstanceIdCond := models.NewNfInstanceIdCond()
 			nfInstanceIdCond.SetNfInstanceId(nfProfile.GetNfInstanceId())
-			nrfSubscriptionData := models.SubscriptionData{
-				NfStatusNotificationUri: fmt.Sprintf("%s/npcf-callback/v1/nf-status-notify", pcfSelf.GetIPv4Uri()),
-				SubscrCond:              &models.SubscrCond{NfInstanceIdCond: nfInstanceIdCond},
-				ReqNfType:               &requestNfType,
-			}
-			nrfSubData, problemDetails, err = CreateSubscription(nrfUri, nrfSubscriptionData)
+			nrfSubscriptionData := models.SubscriptionData{}
+			nrfSubscriptionData.SetNfStatusNotificationUri(fmt.Sprintf("%s/npcf-callback/v1/nf-status-notify", pcfSelf.GetIPv4Uri()))
+			nrfSubscriptionData.SetSubscrCond(models.SubscrCond{NfInstanceIdCond: nfInstanceIdCond})
+			nrfSubscriptionData.SetReqNfType(requestNfType)
+			nrfSubData, problemDetails, err := CreateSubscription(nrfUri, nrfSubscriptionData)
 			if problemDetails != nil {
 				logger.ConsumerLog.Errorf("SendCreateSubscription to NRF, Problem[%+v]", problemDetails)
-				if subscriptionErr == nil {
-					cause := problemDetails.GetCause()
-					if cause == "" {
-						cause = "unknown problem"
-					}
-					subscriptionErr = fmt.Errorf("SendCreateSubscription to NRF failed: %s", cause)
-				}
 			} else if err != nil {
 				logger.ConsumerLog.Errorf("SendCreateSubscription Error[%+v]", err)
-				if subscriptionErr == nil {
-					subscriptionErr = err
-				}
 			} else if nrfSubData != nil {
 				pcfSelf.NfStatusSubscriptions.Store(nfProfile.GetNfInstanceId(), nrfSubData.GetSubscriptionId())
 			}
 		}
 	}
 
-	return result, subscriptionErr
+	return result, nil
 }
 
 func SendNFInstancesUDR(nrfUri, id string) string {
@@ -156,7 +137,7 @@ func SendNFInstancesUDR(nrfUri, id string) string {
 
 	result, err := SendSearchNFInstances(nrfUri, targetNfType, requestNfType, configure)
 	if err != nil {
-		logger.Consumerlog.Error(err.Error())
+		logger.ConsumerLog.Error(err.Error())
 		return ""
 	}
 	for _, profile := range result.NfInstances {
@@ -185,7 +166,7 @@ func SendNFInstancesAMF(nrfUri string, guami models.Guami, serviceName models.Se
 
 	result, err := SendSearchNFInstances(nrfUri, targetNfType, requestNfType, configure)
 	if err != nil {
-		logger.Consumerlog.Error(err.Error())
+		logger.ConsumerLog.Error(err.Error())
 		return ""
 	}
 	for _, profile := range result.NfInstances {

@@ -14,11 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/util-cdac/idgenerator"
 	"github.com/omec-project/pcf/factory"
 	"github.com/omec-project/pcf/logger"
-	"github.com/omec-project/util/idgenerator"
 )
 
 var pcfCtx *PCFContext
@@ -131,9 +130,9 @@ func (c *PCFContext) InitNFService(serviceList []factory.Service, version string
 			},
 			Scheme:            c.UriScheme,
 			NfServiceStatus:   models.NFSERVICESTATUS_REGISTERED,
-			ApiPrefix:         openapi.PtrString(c.GetIPv4Uri()),
+			ApiPrefix:         new(c.GetIPv4Uri()),
 			IpEndPoints:       []models.IpEndPoint{*ipEndPoints},
-			SupportedFeatures: openapi.PtrString(service.SuppFeat),
+			SupportedFeatures: new(service.SuppFeat),
 		}
 	}
 }
@@ -201,7 +200,7 @@ func (c *PCFContext) PCFUeFindByAppSessionId(appSessionId string) *UeContext {
 // PcfUeFindByIPv4 Find PcfUe which Ipv4 belongs to
 func (c *PCFContext) PcfUeFindByIPv4(v4 string) *UeContext {
 	var ue *UeContext
-	c.UePool.Range(func(key, value interface{}) bool {
+	c.UePool.Range(func(key, value any) bool {
 		ue = value.(*UeContext)
 		if ue.SMPolicyFindByIpv4(v4) != nil {
 			return false
@@ -216,7 +215,7 @@ func (c *PCFContext) PcfUeFindByIPv4(v4 string) *UeContext {
 // PcfUeFindByIPv6 Find PcfUe which Ipv6 belongs to
 func (c *PCFContext) PcfUeFindByIPv6(v6 string) *UeContext {
 	var ue *UeContext
-	c.UePool.Range(func(key, value interface{}) bool {
+	c.UePool.Range(func(key, value any) bool {
 		ue = value.(*UeContext)
 		if ue.SMPolicyFindByIpv6(v6) != nil {
 			return false
@@ -263,7 +262,7 @@ func (c *PCFContext) SessionBinding(req *models.AppSessionContextReqData) (*UeSm
 	}
 
 	if req.GetGpsi() != "" && selectedUE == nil {
-		c.UePool.Range(func(key, value interface{}) bool {
+		c.UePool.Range(func(key, value any) bool {
 			ue := value.(*UeContext)
 			if ue.Gpsi == req.GetGpsi() {
 				selectedUE = ue
@@ -276,10 +275,12 @@ func (c *PCFContext) SessionBinding(req *models.AppSessionContextReqData) (*UeSm
 	if selectedUE != nil {
 		policy, err = ueSMPolicyFindByAppSessionContext(selectedUE, req)
 	} else {
-		c.UePool.Range(func(key, value interface{}) bool {
+		// Stop at the first UE holding a matching session. Carrying on would let every UE visited
+		// after it overwrite the result, leaving whichever UE the pool visits last.
+		c.UePool.Range(func(key, value any) bool {
 			ue := value.(*UeContext)
 			policy, err = ueSMPolicyFindByAppSessionContext(ue, req)
-			return true
+			return policy == nil
 		})
 	}
 	if policy == nil && err == nil {

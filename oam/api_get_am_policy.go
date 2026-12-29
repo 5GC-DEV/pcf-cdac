@@ -8,12 +8,12 @@ package oam
 import (
 	"net/http"
 
+	"github.com/5GC-DEV/openapi-cdac/v2"
+	"github.com/5GC-DEV/openapi-cdac/v2/utils"
+	"github.com/5GC-DEV/util-cdac/httpwrapper"
 	"github.com/gin-gonic/gin"
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/utils"
 	"github.com/omec-project/pcf/logger"
 	"github.com/omec-project/pcf/producer"
-	"github.com/omec-project/util/httpwrapper"
 )
 
 func setCorsHeader(c *gin.Context) {

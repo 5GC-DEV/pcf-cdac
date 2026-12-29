@@ -10,28 +10,34 @@ package producer
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
-	"github.com/omec-project/openapi/v2"
-	"github.com/omec-project/openapi/v2/models"
-	"github.com/omec-project/openapi/v2/utils"
+	"github.com/5GC-DEV/openapi-cdac/v2/models"
+	"github.com/5GC-DEV/openapi-cdac/v2/utils"
+	"github.com/5GC-DEV/util-cdac/httpwrapper"
+	"github.com/5GC-DEV/util-cdac/idgenerator"
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/logger"
 	stats "github.com/omec-project/pcf/metrics"
 	"github.com/omec-project/pcf/polling"
 	"github.com/omec-project/pcf/util"
-	"github.com/omec-project/util/httpwrapper"
-	"github.com/omec-project/util/idgenerator"
 )
 
 var getSlicePccPolicy = polling.GetSlicePccPolicy
 
+// defaultFallbackAmbrRate is used for both uplink and downlink when falling
+// back to default session AMBR (e.g., when AMBR or QoS is unavailable)
+const defaultFallbackAmbrRate = "1 Mbps"
+
 // SmPoliciesPost -
 func HandleCreateSmPolicyRequest(request *httpwrapper.Request) *httpwrapper.Response {
-	logger.SMpolicylog.Debugln("handle CreateSmPolicy")
+	logger.SMpolicyLog.Debugln("handle CreateSmPolicy")
 	requestDataType := request.Body.(models.SmPolicyContextData)
 	header, response, problemDetails := createSMPolicyProcedure(requestDataType)
 	if response != nil {
@@ -47,16 +53,31 @@ func HandleCreateSmPolicyRequest(request *httpwrapper.Request) *httpwrapper.Resp
 	}
 }
 
+// lookupSmPolicy reads one session's policy data under the lock that guards the map.
+//
+// The map is mutated by session create and release while the configuration poll loop iterates it,
+// so every access takes the lock. A read left outside it is not merely racy: a Go map read
+// concurrent with a write is a fatal runtime error, and half-locking a map reads as safe while
+// being exactly as dangerous as not locking at all.
+func lookupSmPolicy(ue *pcfContext.UeContext, smPolicyID string) *pcfContext.UeSmPolicyData {
+	if ue == nil {
+		return nil
+	}
+	ue.SmPolicyDataMu.RLock()
+	defer ue.SmPolicyDataMu.RUnlock()
+	return ue.SmPolicyData[smPolicyID]
+}
+
 func createSMPolicyProcedure(request models.SmPolicyContextData) (
 	header http.Header, response *models.SmPolicyDecision, problemDetails *models.ProblemDetails,
 ) {
 	var err error
-	logger.SMpolicylog.Debugln("handle Create SM Policy Request")
+	logger.SMpolicyLog.Debugln("handle Create SM Policy Request")
 
 	reqNnssai := request.GetSliceInfo()
 	if request.GetSupi() == "" || reqNnssai.GetSst() < 0 || reqNnssai.GetSst() > math.MaxUint8 {
 		problemDetail := util.GetProblemDetail("Errorneous/Missing Mandotory IE", util.ERROR_INITIAL_PARAMETERS)
-		logger.SMpolicylog.Warnln("Errorneous/Missing Mandotory IE", util.ERROR_INITIAL_PARAMETERS)
+		logger.SMpolicyLog.Warnln("Errorneous/Missing Mandotory IE", util.ERROR_INITIAL_PARAMETERS)
 		return nil, nil, problemDetail
 	}
 
@@ -68,18 +89,18 @@ func createSMPolicyProcedure(request models.SmPolicyContextData) (
 
 	if ue == nil {
 		problemDetail := util.GetProblemDetail("Supi is not supported in PCF", util.USER_UNKNOWN)
-		logger.SMpolicylog.Warnf("Supi[%s] is not supported in PCF", request.Supi)
+		logger.SMpolicyLog.Warnf("Supi[%s] is not supported in PCF", request.Supi)
 		return nil, nil, problemDetail
 	}
 	udrUri := getUdrUri(ue)
 	if udrUri == "" {
 		problemDetail := util.GetProblemDetail("Can't find corresponding UDR with UE", util.USER_UNKNOWN)
-		logger.SMpolicylog.Warnf("can not find corresponding UDR with UE[%s]", ue.Supi)
+		logger.SMpolicyLog.Warnf("can not find corresponding UDR with UE[%s]", ue.Supi)
 		return nil, nil, problemDetail
 	}
 	var smData *models.SmPolicyData
 	smPolicyID := fmt.Sprintf("%s-%d", ue.Supi, request.PduSessionId)
-	smPolicyData := ue.SmPolicyData[smPolicyID]
+	smPolicyData := lookupSmPolicy(ue, smPolicyID)
 	if smPolicyData == nil || smPolicyData.SmPolicyData == nil {
 		client := util.GetNudrClient(udrUri)
 		var response *http.Response
@@ -89,12 +110,12 @@ func createSMPolicyProcedure(request models.SmPolicyContextData) (
 		smData, response, err = client.SessionManagementPolicyDataDocumentAPI.ReadSessionManagementPolicyDataExecute(apiReadSessionManagementPolicyDataRequest)
 		if err != nil || response == nil || response.StatusCode != http.StatusOK {
 			problemDetail := util.GetProblemDetail("Can't find UE SM Policy Data in UDR", util.USER_UNKNOWN)
-			logger.SMpolicylog.Warnf("can not find UE[%s] SM Policy Data in UDR", ue.Supi)
+			logger.SMpolicyLog.Warnf("can not find UE[%s] SM Policy Data in UDR", ue.Supi)
 			return nil, nil, problemDetail
 		}
 		defer func() {
 			if rspCloseErr := response.Body.Close(); rspCloseErr != nil {
-				logger.SMpolicylog.Errorf(
+				logger.SMpolicyLog.Errorf(
 					"ReadSessionManagementPolicyDataExecute response body cannot close: %+v", rspCloseErr)
 			}
 		}()
@@ -105,7 +126,7 @@ func createSMPolicyProcedure(request models.SmPolicyContextData) (
 	amPolicy := ue.FindAMPolicy(request.GetAccessType(), request.ServingNetwork)
 	if amPolicy == nil {
 		problemDetail := util.GetProblemDetail("Can't find corresponding AM Policy", util.POLICY_CONTEXT_DENIED)
-		logger.SMpolicylog.Warnln("can not find corresponding AM Policy")
+		logger.SMpolicyLog.Warnln("can not find corresponding AM Policy")
 		// message.SendHttpResponseMessage(httpChannel, nil, int(rsp.Status), rsp)
 		return nil, nil, problemDetail
 	}
@@ -117,7 +138,9 @@ func createSMPolicyProcedure(request models.SmPolicyContextData) (
 		ue.Pei = request.GetPei()
 	}
 	if smPolicyData != nil {
+		ue.SmPolicyDataMu.Lock()
 		delete(ue.SmPolicyData, smPolicyID)
+		ue.SmPolicyDataMu.Unlock()
 	}
 	smPolicyData = ue.NewUeSmPolicyData(smPolicyID, request, smData)
 
@@ -130,43 +153,6 @@ func createSMPolicyProcedure(request models.SmPolicyContextData) (
 	if problemDetail != nil {
 		return nil, nil, problemDetail
 	}
-	/*var ambr *models.Ambr
-	//sstStr := strconv.Itoa(int(request.SliceInfo.Sst))
-	if cAmbr, ok := pcfSelf.AmbrMap[sstStr+request.SliceInfo.Sd]; !ok {
-		ambr = request.SubsSessAmbr
-	} else {
-		ambr = &cAmbr
-	}*/
-	/*	SessRuleId := fmt.Sprintf("SessRuleId-%d", request.PduSessionId)
-		sessRule := models.SessionRule{
-			AuthSessAmbr: ambr,
-			SessRuleId:   SessRuleId,
-			// RefUmData
-			// RefCondData
-		}
-
-		//Check if local config has pre-configured def Qos for the slice(via ROC)
-		var defQos *models.SubscribedDefaultQos
-		if dQos, ok := pcfSelf.DefQosMap[sstStr+request.SliceInfo.Sd]; !ok {
-			defQos = request.SubsDefQos
-		} else {
-			//ARP and Priority not coming from ROC yet, copy from request
-			dQos.Arp = request.SubsDefQos.Arp
-			dQos.PriorityLevel = request.SubsDefQos.PriorityLevel
-			defQos = &dQos
-		}
-
-		if defQos != nil {
-			sessRule.AuthDefQos = &models.AuthorizedDefaultQos{
-				Var5qi:        defQos.Var5qi,
-				Arp:           defQos.Arp,
-				PriorityLevel: defQos.PriorityLevel,
-				// AverWindow
-				// MaxDataBurstVol
-			}
-		}
-		decision.SessRules[SessRuleId] = &sessRule
-	*/
 	// TODO: See how UDR used
 	dnnData := util.GetSMPolicyDnnData(*smData, request.SliceInfo, request.Dnn)
 	if dnnData != nil {
@@ -175,28 +161,31 @@ func createSMPolicyProcedure(request models.SmPolicyContextData) (
 		decision.Ipv4Index = dnnData.Ipv4Index
 		decision.Ipv6Index = dnnData.Ipv6Index
 		// Set Aggregate GBR if exist
+		var remainGbrUL, remainGbrDL *float64
 		if dnnData.GetGbrDl() != "" {
 			var gbrDL float64
 			gbrDL, err = pcfContext.ConvertBitRateToKbps(dnnData.GetGbrDl())
 			if err != nil {
-				logger.SMpolicylog.Warnln(err.Error())
+				logger.SMpolicyLog.Warnln(err.Error())
 			} else {
-				smPolicyData.RemainGbrDL = &gbrDL
-				logger.SMpolicylog.Debugf("SM Policy Dnn[%s] Data Aggregate DL GBR[%.2f Kbps]", request.Dnn, gbrDL)
+				remainGbrDL = &gbrDL
+				logger.SMpolicyLog.Debugf("SM Policy Dnn[%s] Data Aggregate DL GBR[%.2f Kbps]", request.Dnn, gbrDL)
 			}
 		}
 		if dnnData.GetGbrUl() != "" {
 			var gbrUL float64
 			gbrUL, err = pcfContext.ConvertBitRateToKbps(dnnData.GetGbrUl())
 			if err != nil {
-				logger.SMpolicylog.Warnln(err.Error())
+				logger.SMpolicyLog.Warnln(err.Error())
 			} else {
-				smPolicyData.RemainGbrUL = &gbrUL
-				logger.SMpolicylog.Debugf("SM Policy Dnn[%s] Data Aggregate UL GBR[%.2f Kbps]", request.Dnn, gbrUL)
+				remainGbrUL = &gbrUL
+				logger.SMpolicyLog.Debugf("SM Policy Dnn[%s] Data Aggregate UL GBR[%.2f Kbps]", request.Dnn, gbrUL)
 			}
 		}
+		// The session was published by NewUeSmPolicyData above, so the budget is set under PolicyMu.
+		smPolicyData.SeedRemainGbr(remainGbrUL, remainGbrDL)
 	} else {
-		logger.SMpolicylog.Warnf(
+		logger.SMpolicyLog.Warnf(
 			"Policy Subscription Info: SMPolicyDnnData is null for dnn[%s] in UE[%s]", request.Dnn, ue.Supi)
 		decision.Online = request.Online
 		decision.Offline = request.Offline
@@ -204,26 +193,26 @@ func createSMPolicyProcedure(request models.SmPolicyContextData) (
 
 	requestSuppFeat, err := pcfContext.NewSupportedFeature(request.GetSuppFeat())
 	if err != nil {
-		logger.SMpolicylog.Errorf("NewSupportedFeature error: %+v", err)
+		logger.SMpolicyLog.Errorf("NewSupportedFeature error: %+v", err)
 	}
 	suppFeat := pcfSelf.PcfSuppFeats[models.SERVICENAME_NPCF_SMPOLICYCONTROL]
 	result, err := suppFeat.NegotiateWith(requestSuppFeat)
 	if err != nil {
-		logger.SMpolicylog.Errorf("NegotiateWith error: %+v", err)
+		logger.SMpolicyLog.Errorf("NegotiateWith error: %+v", err)
 	}
-	decision.SuppFeat = openapi.PtrString(result.String())
+	decision.SetSuppFeat(result.String())
 	decision.QosFlowUsage = request.QosFlowUsage
 	// TODO: Trigger about UMC, ADC, NetLoc,...
-	decision.PolicyCtrlReqTriggers = util.PolicyControlReqTrigToArray(0x40780f)
+	decision.PolicyCtrlReqTriggers = slices.Clone(pcfContext.BaselinePolicyCtrlReqTriggers)
 
-	smPolicyData.PolicyDecision = decision
+	smPolicyData.StorePolicyDecision(decision)
 	// TODO: PCC rule, PraInfo ...
 	locationHeader := util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)
 	header = http.Header{
-		"Location": {locationHeader},
+		locationHeaderKey: {locationHeader},
 	}
-	logger.SMpolicylog.Debugf("SMPolicy PduSessionId[%d] Create", request.PduSessionId)
-	logger.SMpolicylog.Debugf("SM Policy Decision Sent to SMF: %v", decision)
+	logger.SMpolicyLog.Debugf("SMPolicy PduSessionId[%d] Create", request.PduSessionId)
+	logger.SMpolicyLog.Debugf("SM Policy Decision Sent to SMF: %v", decision)
 
 	return header, decision, nil
 }
@@ -232,21 +221,21 @@ func buildSmPolicyDecision(imsi string, snssai models.Snssai, dnn string, subscr
 	pccPolicy := getSlicePccPolicy(snssai)
 	if pccPolicy == nil {
 		problemDetail := util.GetProblemDetail("Can't find in local policy", util.USER_UNKNOWN)
-		logger.SMpolicylog.Warnf("can not find slice %+v in local policy", snssai)
+		logger.SMpolicyLog.Warnf("can not find slice %+v in local policy", snssai)
 		return nil, problemDetail
 	}
-	logger.SMpolicylog.Debugf("pcc Policy data exists in PcfPccPolicyData for slice %+v", snssai)
+	logger.SMpolicyLog.Debugf("pcc Policy data exists in PcfPccPolicyData for slice %+v", snssai)
 
 	decision := initSmPolicyDecisionFromPccPolicy(pccPolicy)
 	sessionRules, err := polling.GetImsiSessionRules(dnn, imsi)
 	if err != nil {
-		logger.SMpolicylog.Warnf("failed to get the session rules from the webconsole, using default values for %s, %v", imsi, err)
+		logger.SMpolicyLog.Warnf("failed to get the session rules from the webconsole, using default values for %s, %v", imsi, err)
 		decision.SessRules = buildDefaultSessionPolicy(dnn, subscribedSessionAmbr, subscribedQos)
 		return &decision, nil
 	}
 
 	if len(sessionRules) == 0 {
-		logger.SMpolicylog.Warnf("no session rules found for %s in DNN %s", imsi, dnn)
+		logger.SMpolicyLog.Warnf("no session rules found for %s in DNN %s", imsi, dnn)
 		problemDetail := util.GetProblemDetail("can not find local policy", util.USER_UNKNOWN)
 		return nil, problemDetail
 	}
@@ -254,43 +243,43 @@ func buildSmPolicyDecision(imsi string, snssai models.Snssai, dnn string, subscr
 		var copiedRule models.SessionRule
 		err := util.DeepCopyViaJSON(*sessRule, &copiedRule)
 		if err != nil {
-			logger.SMpolicylog.Errorf("failed to copy session rule %s: %v", sessRule.SessRuleId, err)
+			logger.SMpolicyLog.Errorf("failed to copy session rule %s: %v", sessRule.SessRuleId, err)
 			continue
 		}
-		(*decision.SessRules)[sessRule.SessRuleId] = copiedRule
+		(*decision.SessRules)[sessRule.SessRuleId] = &copiedRule
 	}
 	return &decision, nil
 }
 
 func initSmPolicyDecisionFromPccPolicy(pccPolicy *polling.PccPolicy) models.SmPolicyDecision {
-	sessRules := make(map[string]models.SessionRule)
-	pccRules := make(map[string]models.PccRule)
-	qosDecs := make(map[string]models.QosData)
-	traffContDecs := make(map[string]models.TrafficControlData)
+	sessRules := make(map[string]*models.SessionRule)
+	pccRules := make(map[string]*models.PccRule)
+	qosDecs := make(map[string]*models.QosData)
+	traffContDecs := make(map[string]*models.TrafficControlData)
 	decision := models.NewSmPolicyDecision()
 	for id, rule := range pccPolicy.PccRules {
 		var cp models.PccRule
 		if err := util.DeepCopyViaJSON(*rule, &cp); err != nil {
-			logger.SMpolicylog.Errorf("failed to copy PCC rule %s: %v", id, err)
+			logger.SMpolicyLog.Errorf("failed to copy PCC rule %s: %v", id, err)
 			continue
 		}
-		pccRules[id] = cp
+		pccRules[id] = &cp
 	}
 	for id, qos := range pccPolicy.QosDecs {
 		var cp models.QosData
 		if err := util.DeepCopyViaJSON(*qos, &cp); err != nil {
-			logger.SMpolicylog.Errorf("failed to copy QoS data %s: %v", id, err)
+			logger.SMpolicyLog.Errorf("failed to copy QoS data %s: %v", id, err)
 			continue
 		}
-		qosDecs[id] = cp
+		qosDecs[id] = &cp
 	}
 	for id, tc := range pccPolicy.TraffContDecs {
 		var cp models.TrafficControlData
 		if err := util.DeepCopyViaJSON(*tc, &cp); err != nil {
-			logger.SMpolicylog.Errorf("failed to copy traffic control data %s: %v", id, err)
+			logger.SMpolicyLog.Errorf("failed to copy traffic control data %s: %v", id, err)
 			continue
 		}
-		traffContDecs[id] = cp
+		traffContDecs[id] = &cp
 	}
 	decision.SetSessRules(sessRules) // This is just to initialize the map/pointer
 	decision.SetPccRules(pccRules)
@@ -299,7 +288,7 @@ func initSmPolicyDecisionFromPccPolicy(pccPolicy *polling.PccPolicy) models.SmPo
 	return *decision
 }
 
-func buildDefaultSessionPolicy(dnn string, ambr *models.Ambr, qos *models.SubscribedDefaultQos) *map[string]models.SessionRule {
+func buildDefaultSessionPolicy(dnn string, ambr *models.Ambr, qos *models.SubscribedDefaultQos) *map[string]*models.SessionRule {
 	idGenerator := idgenerator.NewGenerator(1, math.MaxInt16)
 	id, err := idGenerator.Allocate()
 	if err != nil {
@@ -307,8 +296,8 @@ func buildDefaultSessionPolicy(dnn string, ambr *models.Ambr, qos *models.Subscr
 		return nil
 	}
 	key := fmt.Sprintf("%s-%d", dnn, id)
-	buildSessPolicy := map[string]models.SessionRule{
-		key: *buildDefaultSessionRule(key, ambr, qos),
+	buildSessPolicy := map[string]*models.SessionRule{
+		key: buildDefaultSessionRule(key, ambr, qos),
 	}
 	return &buildSessPolicy
 }
@@ -322,20 +311,41 @@ func buildDefaultSessionRule(key string, ambr *models.Ambr, qos *models.Subscrib
 		sessionRule.SetAuthDefQos(*authDefQos)
 		sessionRule.SetAuthSessAmbr(*ambr)
 	} else {
+		arp := models.NewArpWithDefaults()
+		arp.SetPriorityLevel(1)
 		authDefQos.SetVar5qi(5)
-		authDefQos.SetArp(models.Arp{PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(1))})
+		authDefQos.SetArp(*arp)
 		sessionRule.SetAuthDefQos(*authDefQos)
 		sessionRule.SetAuthSessAmbr(models.Ambr{
-			Downlink: "1 Mbps",
-			Uplink:   "1 Mbps",
+			Downlink: defaultFallbackAmbrRate,
+			Uplink:   defaultFallbackAmbrRate,
 		})
 	}
 	return sessionRule
 }
 
+// sessionRulesToUpdate returns the session rules affected by a session-level policy
+// change. Rule keys are not derived from the PDU session id (they come from the
+// webconsole or the default builder, e.g. "internet-1"), so the legacy
+// "SessRuleId-<PduSessionId>" key is preferred when present, otherwise every
+// session rule in the decision is returned. Nil entries are skipped.
+func sessionRulesToUpdate(decision *models.SmPolicyDecision, pduSessionId int32) []*models.SessionRule {
+	sessRules := decision.GetSessRules()
+	if rule, ok := sessRules[fmt.Sprintf("SessRuleId-%d", pduSessionId)]; ok && rule != nil {
+		return []*models.SessionRule{rule}
+	}
+	result := make([]*models.SessionRule, 0, len(sessRules))
+	for _, rule := range sessRules {
+		if rule != nil {
+			result = append(result, rule)
+		}
+	}
+	return result
+}
+
 // SmPoliciessmPolicyIDDeletePost -
 func HandleDeleteSmPolicyContextRequest(request *httpwrapper.Request) *httpwrapper.Response {
-	logger.SMpolicylog.Infoln("handle DeleteSmPolicyContext")
+	logger.SMpolicyLog.Infoln("handle DeleteSmPolicyContext")
 	smPolicyID := request.Params["smPolicyId"]
 	getResponse, getProblemDetails := getSmPolicyContextProcedure(smPolicyID)
 	smPolicyDnn := "UNKNOWN_DNN"
@@ -354,33 +364,34 @@ func HandleDeleteSmPolicyContextRequest(request *httpwrapper.Request) *httpwrapp
 }
 
 func deleteSmPolicyContextProcedure(smPolicyID string) *models.ProblemDetails {
-	logger.AMpolicylog.Debugln("handle SM Policy Delete")
+	logger.AMpolicyLog.Debugln("handle SM Policy Delete")
 
 	pcfSelf := pcfContext.PCF_Self()
 	ue := pcfSelf.PCFUeFindByPolicyId(smPolicyID)
-	logger.SMpolicylog.Infof("smPolicyID: %v, ue: %v", smPolicyID, ue)
-	if ue == nil || ue.SmPolicyData[smPolicyID] == nil {
+	logger.SMpolicyLog.Infof("smPolicyID: %v, ue: %v", smPolicyID, ue)
+	smPolicy := lookupSmPolicy(ue, smPolicyID)
+	if smPolicy == nil {
 		problemDetail := util.GetProblemDetail("smPolicyID not found in PCF", util.CONTEXT_NOT_FOUND)
-		logger.SMpolicylog.Warnln(problemDetail.Detail)
+		logger.SMpolicyLog.Warnln(problemDetail.Detail)
 		return problemDetail
 	}
 
-	smPolicy := ue.SmPolicyData[smPolicyID]
-
 	// Unsubscrice UDR
+	ue.SmPolicyDataMu.Lock()
 	delete(ue.SmPolicyData, smPolicyID)
-	logger.SMpolicylog.Debugf("SMPolicy smPolicyID[%s] DELETE", smPolicyID)
+	ue.SmPolicyDataMu.Unlock()
+	logger.SMpolicyLog.Debugf("SMPolicy smPolicyID[%s] DELETE", smPolicyID)
 
 	// Release related App Session
 	terminationInfo := models.TerminationInfo{
 		TermCause: models.TERMINATIONCAUSE_PDU_SESSION_TERMINATION,
 	}
-	for appSessionID := range smPolicy.AppSessions {
+	for _, appSessionID := range smPolicy.AppSessionIds() {
 		if val, exist := pcfSelf.AppSessionPool.Load(appSessionID); exist {
 			appSession := val.(*pcfContext.AppSessionData)
 			SendAppSessionTermination(appSession, terminationInfo)
 			pcfSelf.AppSessionPool.Delete(appSessionID)
-			logger.SMpolicylog.Debugf("SMPolicy[%s] DELETE Related AppSession[%s]", smPolicyID, appSessionID)
+			logger.SMpolicyLog.Debugf("SMPolicy[%s] DELETE Related AppSession[%s]", smPolicyID, appSessionID)
 		}
 	}
 	return nil
@@ -388,8 +399,8 @@ func deleteSmPolicyContextProcedure(smPolicyID string) *models.ProblemDetails {
 
 // SmPoliciessmPolicyIDGet -
 func HandleGetSmPolicyContextRequest(request *httpwrapper.Request) *httpwrapper.Response {
-	logger.SMpolicylog.Infoln("handle GetSmPolicyContext")
-	smPolicyID := request.Params["smPolicyID"]
+	logger.SMpolicyLog.Infoln("handle GetSmPolicyContext")
+	smPolicyID := request.Params["smPolicyId"]
 	response, problemDetails := getSmPolicyContextProcedure(smPolicyID)
 	if response != nil {
 		stats.IncrementPcfSmPolicyStats("get", response.Context.Dnn, "SUCCESS")
@@ -407,23 +418,45 @@ func HandleGetSmPolicyContextRequest(request *httpwrapper.Request) *httpwrapper.
 func getSmPolicyContextProcedure(smPolicyID string) (
 	response *models.SmPolicyControl, problemDetails *models.ProblemDetails,
 ) {
-	logger.SMpolicylog.Debugln("handle GET SM Policy Request")
+	logger.SMpolicyLog.Debugln("handle GET SM Policy Request")
 
 	ue := pcfContext.PCF_Self().PCFUeFindByPolicyId(smPolicyID)
-	if ue == nil || ue.SmPolicyData[smPolicyID] == nil {
+	smPolicyData := lookupSmPolicy(ue, smPolicyID)
+	if smPolicyData == nil {
 		problemDetail := util.GetProblemDetail("smPolicyID not found in PCF", util.CONTEXT_NOT_FOUND)
-		logger.SMpolicylog.Warnln(problemDetail.Detail)
+		logger.SMpolicyLog.Warnln(problemDetail.Detail)
 		return nil, problemDetail
 	}
-	smPolicyData := ue.SmPolicyData[smPolicyID]
-	response = models.NewSmPolicyControl(*smPolicyData.PolicyContext, *smPolicyData.PolicyDecision)
-	logger.SMpolicylog.Debugf("SMPolicy smPolicyID[%s] GET", smPolicyID)
+	// A snapshot: this response is marshalled by the HTTP layer after this returns, and handing
+	// back the stored decision would mean marshalling containers another goroutine may be writing.
+	stored := smPolicyData.SnapshotPolicyDecision()
+	if stored == nil {
+		problemDetail := util.GetProblemDetail("no policy decision stored for smPolicyID", util.CONTEXT_NOT_FOUND)
+		logger.SMpolicyLog.Warnln(problemDetail.Detail)
+
+		return nil, problemDetail
+	}
+	// Copied under PolicyMu, which the SM policy update holds across every write it makes to the
+	// stored context: the UE address a UE_IP_CH report changes, and the serving network, access and
+	// RAT type and the rest that the other triggers change. Copying the struct reads every field
+	// without naming one, so it races those writes unless it holds the same lock -- a reader that
+	// copies the whole context is easy to miss. Only the copy needs the lock: the writers replace
+	// the context's fields rather than writing through its pointers, so what this copy points at is
+	// never modified after it is taken.
+	//
+	// Taken on its own because SnapshotPolicyDecision above has already released it, and none of
+	// this function's callers holds it; a sync.RWMutex is not reentrant.
+	smPolicyData.PolicyMu.RLock()
+	policyContext := *smPolicyData.PolicyContext
+	smPolicyData.PolicyMu.RUnlock()
+	response = models.NewSmPolicyControl(policyContext, *stored)
+	logger.SMpolicyLog.Debugf("SMPolicy smPolicyID[%s] GET", smPolicyID)
 	return response, nil
 }
 
 // SmPoliciessmPolicyIDUpdatePost -
 func HandleUpdateSmPolicyContextRequest(request *httpwrapper.Request) *httpwrapper.Response {
-	logger.SMpolicylog.Infoln("handle UpdateSmPolicyContext")
+	logger.SMpolicyLog.Infoln("handle UpdateSmPolicyContext")
 	requestDataType := request.Body.(models.SmPolicyUpdateContextData)
 	smPolicyID := request.Params["smPolicyId"]
 	getResponse, getProblemDetails := getSmPolicyContextProcedure(smPolicyID)
@@ -448,15 +481,24 @@ func HandleUpdateSmPolicyContextRequest(request *httpwrapper.Request) *httpwrapp
 func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, smPolicyID string) (
 	response *models.SmPolicyDecision, problemDetails *models.ProblemDetails,
 ) {
-	logger.SMpolicylog.Debugln("handle updateSmPolicyContext")
+	logger.SMpolicyLog.Debugln("handle updateSmPolicyContext")
 
 	ue := pcfContext.PCF_Self().PCFUeFindByPolicyId(smPolicyID)
-	if ue == nil || ue.SmPolicyData[smPolicyID] == nil {
+	smPolicy := lookupSmPolicy(ue, smPolicyID)
+	if smPolicy == nil {
 		problemDetail := util.GetProblemDetail("smPolicyID not found in PCF", util.CONTEXT_NOT_FOUND)
-		logger.SMpolicylog.Warnln(problemDetail.Detail)
+		logger.SMpolicyLog.Warnln(problemDetail.Detail)
 		return nil, problemDetail
 	}
-	smPolicy := ue.SmPolicyData[smPolicyID]
+
+	// See the PolicyMu contract. Held across every change this procedure makes to the session's
+	// stored decision and released before the application-function notifications below, which are
+	// blocking POSTs to each AF. The deferred OnceFunc covers the early returns, and does not undo
+	// the explicit release.
+	smPolicy.PolicyMu.Lock()
+	unlockPolicy := sync.OnceFunc(smPolicy.PolicyMu.Unlock)
+	defer unlockPolicy()
+
 	smPolicyDecision := smPolicy.PolicyDecision
 	smPolicyContext := smPolicy.PolicyContext
 	errCause := ""
@@ -477,7 +519,7 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 			}
 			afEventsNotification.EvNotifs = append(afEventsNotification.EvNotifs, afNotif)
 
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_RES_MO_RE:
 			// UE intiate resource modification to SMF (subsclause 4.2.4.17 in TS29512)
 			req := request.UeInitResReq
@@ -500,7 +542,7 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				}
 				// Set PackFiltId
 				for i := range infos {
-					infos[i].PackFiltId = openapi.PtrString(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
+					infos[i].SetPackFiltId(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
 					smPolicy.PackFiltIdGenarator++
 				}
 				pccRule := util.CreatePccRule(id, req.GetPrecedence(), infos, "")
@@ -509,21 +551,18 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				// TODO: ARP use real Data
 				qosData := util.CreateQosData(id, req.ReqQos.Var5qi, 15)
 				// TODO: Set MBR
-				gbrDl, gbrUl, err := smPolicy.DecreaseRemainGBR(req.ReqQos)
+				gbrDl, gbrUl, err := smPolicy.DecreaseRemainGBR(qosData.GetQosId(), req.ReqQos)
 				if err != nil {
 					problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_TRAFFIC_MAPPING_INFO_REJECTED)
-					logger.SMpolicylog.Warnln(problemDetail.Detail)
+					logger.SMpolicyLog.Warnln(problemDetail.Detail)
 					return nil, problemDetail
 				}
-				qosData.GbrDl = *openapi.NewNullableString(openapi.PtrString(gbrDl))
-				qosData.GbrUl = *openapi.NewNullableString(openapi.PtrString(gbrUl))
-				if qosData.GetGbrDl() != "" {
-					logger.SMpolicylog.Debugf("SM Policy Dnn[%s] Data Aggregate decrease %s and then DL GBR remain[%.2f Kbps]",
-						smPolicyContext.Dnn, qosData.GbrDl, smPolicy.RemainGbrDL)
-				}
-				if qosData.GetGbrUl() != "" {
-					logger.SMpolicylog.Debugf("SM Policy Dnn[%s] Data Aggregate decrease %s and then UL GBR remain[%.2f Kbps]",
-						smPolicyContext.Dnn, qosData.GbrUl, smPolicy.RemainGbrUL)
+				qosData.SetGbrDl(gbrDl)
+				qosData.SetGbrUl(gbrUl)
+				if qosData.GetGbrDl() != "" || qosData.GetGbrUl() != "" {
+					remainUl, remainDl := smPolicy.RemainingGbrKbps()
+					logger.SMpolicyLog.Debugf("SM Policy Dnn[%s] Data Aggregate decrease DL %s UL %s, then remain DL[%s] UL[%s]",
+						smPolicyContext.Dnn, qosData.GetGbrDl(), qosData.GetGbrUl(), remainDl, remainUl)
 				}
 				util.SetPccRuleRelatedData(smPolicyDecision, pccRule, tcData, &qosData, nil, nil)
 				// link Packet filters to PccRule
@@ -550,31 +589,34 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 					errCause = "Parameter Erroneous/Missing in Modify Pcc Rule"
 					break
 				}
-				if rule, exist := smPolicyDecision.PccRules[req.GetPccRuleId()]; exist {
+				if liveRule, exist := smPolicyDecision.PccRules[req.GetPccRuleId()]; exist {
+					// Work on a copy and commit it only after all validation succeeded
+					updatedRule := *liveRule
+					rule := &updatedRule
+					// Validate and convert packet filters before mutating any state
+					infos := util.ConvertPacketInfoToFlowInformation(req.PackFiltInfo)
+					if len(req.PackFiltInfo) > 0 && infos == nil {
+						errCause = "Failed to convert packet filter info"
+						break
+					}
 					// Modify Qos if included
 					rule.Precedence = req.Precedence
-					if req.ReqQos != nil && len(rule.RefQosData) != 0 {
-						qosId := rule.RefQosData[0]
+					if req.HasReqQos() && len(rule.GetRefQosData()) != 0 {
+						qosId := rule.GetRefQosData()[0]
 						if qosData, exist := smPolicyDecision.GetQosDecs()[qosId]; exist {
-							origUl, origDl := smPolicy.IncreaseRemainGBR(qosId)
-							gbrDl, gbrUl, err := smPolicy.DecreaseRemainGBR(req.ReqQos)
+							gbrDl, gbrUl, err := smPolicy.ReplaceGbrDebit(qosId, req.ReqQos)
 							if err != nil {
-								smPolicy.RemainGbrDL = origDl
-								smPolicy.RemainGbrUL = origUl
 								problemDetail := util.GetProblemDetail(err.Error(), util.ERROR_TRAFFIC_MAPPING_INFO_REJECTED)
-								logger.SMpolicylog.Warnln(problemDetail.Detail)
+								logger.SMpolicyLog.Warnln(problemDetail.Detail)
 								return nil, problemDetail
 							}
-							qosData.Var5qi = openapi.PtrInt32(req.ReqQos.GetVar5qi())
-							qosData.GbrDl = *openapi.NewNullableString(openapi.PtrString(gbrDl))
-							qosData.GbrUl = *openapi.NewNullableString(openapi.PtrString(gbrUl))
-							if qosData.GetGbrDl() != "" {
-								logger.SMpolicylog.Debugf("SM Policy Dnn[%s] Data Aggregate decrease %s and then DL GBR remain[%.2f Kbps]",
-									smPolicyContext.Dnn, qosData.GbrDl, *smPolicy.RemainGbrDL)
-							}
-							if qosData.GetGbrUl() != "" {
-								logger.SMpolicylog.Debugf("SM Policy Dnn[%s] Data Aggregate decrease %s and then UL GBR remain[%.2f Kbps]",
-									smPolicyContext.Dnn, qosData.GbrUl, *smPolicy.RemainGbrUL)
+							qosData.Var5qi = new(req.ReqQos.GetVar5qi())
+							qosData.SetGbrDl(gbrDl)
+							qosData.SetGbrUl(gbrUl)
+							if qosData.GetGbrDl() != "" || qosData.GetGbrUl() != "" {
+								remainUl, remainDl := smPolicy.RemainingGbrKbps()
+								logger.SMpolicyLog.Debugf("SM Policy Dnn[%s] Data Aggregate decrease DL %s UL %s, then remain DL[%s] UL[%s]",
+									smPolicyContext.Dnn, qosData.GetGbrDl(), qosData.GetGbrUl(), remainDl, remainUl)
 							}
 							(*smPolicyDecision.QosDecs)[qosId] = qosData
 						} else {
@@ -582,16 +624,11 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 							break
 						}
 					}
-					infos := util.ConvertPacketInfoToFlowInformation(req.PackFiltInfo)
-					if infos == nil {
-						errCause = "Failed to convert packet filter info"
-						break
-					}
 					switch req.RuleOp {
 					case models.RULEOPERATION_MODIFY_PCC_RULE_AND_ADD_PACKET_FILTERS:
 						// Set PackFiltId
 						for i := range infos {
-							infos[i].PackFiltId = openapi.PtrString(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
+							infos[i].SetPackFiltId(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
 							smPolicy.PackFiltMapToPccRuleId[infos[i].GetPackFiltId()] = req.GetPccRuleId()
 							smPolicy.PackFiltIdGenarator++
 						}
@@ -603,7 +640,7 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 						}
 						// Set PackFiltId
 						for i := range infos {
-							infos[i].PackFiltId = openapi.PtrString(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
+							infos[i].SetPackFiltId(util.GetPackFiltId(smPolicy.PackFiltIdGenarator))
 							smPolicy.PackFiltMapToPccRuleId[infos[i].GetPackFiltId()] = req.GetPccRuleId()
 							smPolicy.PackFiltIdGenarator++
 						}
@@ -647,14 +684,26 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				Event: models.AFEVENTPCF_ACCESS_TYPE_CHANGE,
 			}
 			afEventsNotification.EvNotifs = append(afEventsNotification.EvNotifs, afNotif)
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_UE_IP_CH: // SMF notice PCF "ipv4Address" & ipv6AddressPrefix (always)
 			// TODO: Decide new Session Rule / Pcc rule
-			if request.RelIpv4Address == smPolicyContext.Ipv4Address {
-				smPolicyContext.Ipv4Address = openapi.PtrString("")
+			//
+			// These two fields are what session binding matches an application function's request
+			// against, so they are written under SmPolicyDataMu, the lock the four finders in
+			// context/ue.go read them under. It is taken inside PolicyMu, which this procedure holds
+			// across every write it makes to the context; the copy in getSmPolicyContextProcedure
+			// reads the addresses under PolicyMu instead.
+			//
+			// The released address is compared by value. Both are *string off a decoded request
+			// body, so the pointers are never equal however the addresses compare, and the release
+			// was dead in every case -- a report that only released an address left the session
+			// bound to one the SMF had already given back.
+			ue.SmPolicyDataMu.Lock()
+			if relIpv4 := request.GetRelIpv4Address(); relIpv4 != "" && relIpv4 == smPolicyContext.GetIpv4Address() {
+				smPolicyContext.SetIpv4Address("")
 			}
-			if request.RelIpv6AddressPrefix == smPolicyContext.Ipv6AddressPrefix {
-				smPolicyContext.Ipv6AddressPrefix = openapi.PtrString("")
+			if relIpv6 := request.GetRelIpv6AddressPrefix(); relIpv6 != "" && relIpv6 == smPolicyContext.GetIpv6AddressPrefix() {
+				smPolicyContext.SetIpv6AddressPrefix("")
 			}
 			if request.GetIpv4Address() != "" {
 				smPolicyContext.Ipv4Address = request.Ipv4Address
@@ -662,7 +711,8 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 			if request.GetIpv6AddressPrefix() != "" {
 				smPolicyContext.Ipv6AddressPrefix = request.Ipv6AddressPrefix
 			}
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			ue.SmPolicyDataMu.Unlock()
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_UE_MAC_CH: // SMF notice PCF when SMF detect new UE MAC
 		case models.POLICYCONTROLREQUESTTRIGGER_AN_CH_COR:
 		// Access Network Charging Correlation Info (subsclause 4.2.6.5.1, 4.2.4.13 in TS29512)
@@ -697,33 +747,40 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				break
 			}
 			smPolicyContext.SubsDefQos = request.SubsDefQos
-			sessRuleId := fmt.Sprintf("SessRuleId-%d", smPolicyContext.PduSessionId)
-			if smPolicyDecision.GetSessRules()[sessRuleId].AuthDefQos == nil {
-				tmp := smPolicyDecision.GetSessRules()[sessRuleId]
-				tmp.AuthDefQos = models.NewAuthorizedDefaultQos()
-				(*smPolicyDecision.SessRules)[sessRuleId] = tmp
+			sessRules := sessionRulesToUpdate(smPolicyDecision, smPolicyContext.GetPduSessionId())
+			if len(sessRules) == 0 {
+				errCause = "No session rule found in Trigger DEF_QOS_CH"
+				break
 			}
-			authQos := smPolicyDecision.GetSessRules()[sessRuleId].AuthDefQos
-			authQos.Var5qi = openapi.PtrInt32(request.SubsDefQos.Var5qi)
-			authQos.Arp = &request.SubsDefQos.Arp
-			authQos.PriorityLevel = *openapi.NewNullableInt32(request.SubsDefQos.PriorityLevel)
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			for _, sessRule := range sessRules {
+				if sessRule.AuthDefQos == nil {
+					sessRule.AuthDefQos = models.NewAuthorizedDefaultQos()
+				}
+				authQos := sessRule.AuthDefQos
+				authQos.SetVar5qi(request.SubsDefQos.GetVar5qi())
+				authQos.SetArp(request.SubsDefQos.GetArp())
+				if request.SubsDefQos.HasPriorityLevel() {
+					authQos.SetPriorityLevel(request.SubsDefQos.GetPriorityLevel())
+				} else {
+					authQos.SetPriorityLevelNil()
+				}
+			}
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_SE_AMBR_CH: // Session Ambr Change (subsclause 4.2.4.4 in TS29512) (always)
 			if request.SubsSessAmbr == nil {
 				errCause = "SubsSessAmbr  is nil in Trigger SE_AMBR_CH"
 				break
 			}
 			smPolicyContext.SubsSessAmbr = request.SubsSessAmbr
-			sessRuleId := fmt.Sprintf("SessRuleId-%d", smPolicyContext.PduSessionId)
-			if smPolicyDecision.GetSessRules()[sessRuleId].AuthSessAmbr == nil {
-				tmp := smPolicyDecision.GetSessRules()[sessRuleId]
-				tmp.AuthSessAmbr = models.NewAmbrWithDefaults()
-				(*smPolicyDecision.SessRules)[sessRuleId] = tmp
+			sessRules := sessionRulesToUpdate(smPolicyDecision, smPolicyContext.GetPduSessionId())
+			if len(sessRules) == 0 {
+				errCause = "No session rule found in Trigger SE_AMBR_CH"
+				break
 			}
-			sessRule := (*smPolicyDecision.SessRules)[sessRuleId]
-			sessRule.AuthSessAmbr = request.SubsSessAmbr
-			(*smPolicyDecision.SessRules)[sessRuleId] = sessRule
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			for _, sessRule := range sessRules {
+				sessRule.SetAuthSessAmbr(request.GetSubsSessAmbr())
+			}
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_QOS_NOTIF:
 			// SMF notify PCF when receiving from RAN that QoS can/can't be guaranteed (subsclause 4.2.4.20 in TS29512) (always)
 			// request.QncReports
@@ -741,14 +798,14 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				break
 			}
 			smPolicyContext.UserLocationInfo = request.UserLocationInfo
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_SCNN_CH: // Change of Serving Network Function
 			if request.ServNfId == nil {
 				errCause = "ServNfId  is nil in Trigger SCNN_CH"
 				break
 			}
 			smPolicyContext.ServNfId = request.ServNfId
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_RE_TIMEOUT: // Revalidation TimeOut (subsclause 4.2.4.13 in TS29512)
 			// formatTimeStr := time.Now()
 			// formatTimeStr = formatTimeStr.Add(time.Second * 60)
@@ -771,11 +828,11 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				break
 			}
 			smPolicyContext.RatType = request.RatType
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_REF_QOS_IND_CH: // Change of reflective Qos Indication from UE
 			smPolicyContext.RefQosIndication = request.RefQosIndication
 			// TODO: modify Decision about RefQos in Pcc rule
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		case models.POLICYCONTROLREQUESTTRIGGER_NUM_OF_PACKET_FILTER: // Interworking Only (always)
 		case models.POLICYCONTROLREQUESTTRIGGER_UE_STATUS_RESUME: // UE State Resume
 			// TODO
@@ -785,7 +842,7 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 				break
 			}
 			smPolicyContext.UeTimeZone = request.UeTimeZone
-			logger.SMpolicylog.Debugf("SM Policy Update(%s) Successfully", trigger)
+			logger.SMpolicyLog.Debugf("SM Policy Update(%s) Successfully", trigger)
 		}
 	}
 
@@ -798,7 +855,7 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 			// release fail pccRules in SmPolicy
 			for _, pccRuleID := range rule.PccRuleIds {
 				if err := smPolicy.RemovePccRule(pccRuleID, nil); err != nil {
-					logger.SMpolicylog.Warnf(
+					logger.SMpolicyLog.Warnf(
 						"SM Policy Notification about failed installing PccRule[%s]", err.Error())
 				}
 			}
@@ -810,6 +867,14 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 		}
 		afEventsNotification.EvNotifs = append(afEventsNotification.EvNotifs, afNotif)
 	}
+	// The response is marshalled by the HTTP layer after this returns, so it cannot be the stored
+	// decision itself. Snapshot taken while the lock is still held, then released — the
+	// notifications below send to application functions over the network, and
+	// sendSmPolicyRelatedAppSessionNotification reads each session's rules under its own read
+	// lock, which would block against this one.
+	answered := snapshotForNotification(smPolicyDecision)
+	unlockPolicy()
+
 	if afEventsNotification.EvNotifs != nil {
 		sendSmPolicyRelatedAppSessionNotification(
 			smPolicy, afEventsNotification, request.AccuUsageReports, successRules, failRules)
@@ -817,27 +882,36 @@ func updateSmPolicyContextProcedure(request models.SmPolicyUpdateContextData, sm
 
 	if errCause != "" {
 		problemDetail := util.GetProblemDetail(errCause, util.ERROR_TRIGGER_EVENT)
-		logger.SMpolicylog.Warnln(errCause)
+		logger.SMpolicyLog.Warnln(errCause)
 		return nil, problemDetail
 	}
-	logger.SMpolicylog.Debugf("SMPolicy smPolicyID[%s] Update", smPolicyID)
+	logger.SMpolicyLog.Debugf("SMPolicy smPolicyID[%s] Update", smPolicyID)
 	// message.SendHttpResponseMessage(httpChannel, nil, http.StatusOK, *smPolicyDecision)
-	return smPolicyDecision, nil
+	return answered, nil
 }
 
 func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyData,
 	notification models.EventsNotification, usageReports []models.AccuUsageReport,
 	successRules, failRules []models.RuleReport,
 ) {
-	for appSessionId := range smPolicy.AppSessions {
+	for _, appSessionId := range smPolicy.AppSessionIds() {
 		if val, exist := pcfContext.PCF_Self().AppSessionPool.Load(appSessionId); exist {
 			appSession := val.(*pcfContext.AppSessionData)
-			if len(appSession.Events) == 0 {
+			// Copied under the lock the subscription PUT, PATCH and DELETE write these fields
+			// under, and released before anything is sent: a notification built from half of one
+			// subscription and half of the next would go to the wrong callback or carry the wrong
+			// events. Taken here, not by the caller, because that caller has released PolicyMu
+			// before this runs and must have: the sends below are blocking POSTs.
+			smPolicy.PolicyMu.RLock()
+			events := maps.Clone(appSession.Events)
+			eventURI := appSession.EventUri
+			smPolicy.PolicyMu.RUnlock()
+			if len(events) == 0 {
 				continue
 			}
 			sessionNotif := models.EventsNotification{}
 			for _, notif := range notification.EvNotifs {
-				if _, found := appSession.Events[notif.Event]; found {
+				if _, found := events[notif.Event]; found {
 					switch notif.Event {
 					case models.AFEVENTPCF_ACCESS_TYPE_CHANGE:
 						sessionNotif.AccessType = notification.AccessType
@@ -854,7 +928,7 @@ func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyDa
 									if items[0] != "appId" {
 										compN, err := strconv.Atoi(items[0])
 										if err != nil {
-											logger.SMpolicylog.Errorf("strconv Atoi error %+v", err)
+											logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
 										}
 										compN32 := int32(compN)
 										if len(items) == 1 {
@@ -867,7 +941,7 @@ func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyDa
 											// have subComp
 											fNum, err := strconv.Atoi(items[1])
 											if err != nil {
-												logger.SMpolicylog.Errorf("strconv Atoi error %+v", err)
+												logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
 											}
 											fNum32 := int32(fNum)
 
@@ -924,7 +998,7 @@ func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyDa
 									if items[0] != "appId" {
 										compN, err := strconv.Atoi(items[0])
 										if err != nil {
-											logger.SMpolicylog.Errorf("strconv Atoi error %+v", err)
+											logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
 										}
 										compN32 := int32(compN)
 										if len(items) == 1 {
@@ -937,7 +1011,7 @@ func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyDa
 											// have subComp
 											fNum, err := strconv.Atoi(items[1])
 											if err != nil {
-												logger.SMpolicylog.Errorf("strconv Atoi error %+v", err)
+												logger.SMpolicyLog.Errorf("strconv Atoi error %+v", err)
 											}
 											fNum32 := int32(fNum)
 											flow, exist := flows[compN32]
@@ -964,14 +1038,22 @@ func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyDa
 					case models.AFEVENTPCF_USAGE_REPORT:
 						for _, report := range usageReports {
 							for _, pccRuleId := range appSession.RelatedPccRuleIds {
-								if pccRule, exist := appSession.SmPolicyData.PolicyDecision.PccRules[pccRuleId]; exist {
-									if pccRule.RefUmData != nil && pccRule.RefUmData[0] == report.RefUmIds {
-										sessionNotif.UsgRep = &models.AccumulatedUsage{
-											Duration:       report.TimeUsage,
-											TotalVolume:    report.VolUsage,
-											UplinkVolume:   report.VolUsageUplink,
-											DownlinkVolume: report.VolUsageDownlink,
+								if pccRule, exist := appSession.SmPolicyData.PccRule(pccRuleId); exist {
+									if pccRule.RefUmData != nil && pccRule.RefUmData[0] == report.GetRefUmIds() {
+										accumulatedUsage := models.AccumulatedUsage{}
+										if report.HasNextTimeUsage() {
+											accumulatedUsage.SetDuration(report.GetTimeUsage())
 										}
+										if report.HasVolUsage() {
+											accumulatedUsage.SetTotalVolume(report.GetVolUsage())
+										}
+										if report.HasVolUsageUplink() {
+											accumulatedUsage.SetUplinkVolume(report.GetVolUsageUplink())
+										}
+										if report.HasVolUsageDownlink() {
+											accumulatedUsage.SetDownlinkVolume(report.GetVolUsageDownlink())
+										}
+										sessionNotif.SetUsgRep(accumulatedUsage)
 										break
 									}
 								}
@@ -989,7 +1071,7 @@ func sendSmPolicyRelatedAppSessionNotification(smPolicy *pcfContext.UeSmPolicyDa
 				}
 			}
 			if sessionNotif.EvNotifs != nil {
-				SendAppSessionEventNotification(appSession, sessionNotif)
+				sendAppSessionEventNotificationTo(appSession.AppSessionId, eventURI, sessionNotif)
 			}
 		}
 	}
